@@ -239,7 +239,9 @@
           return res.text().then(function (txt) {
             let msg = res.status + ' ' + res.statusText;
             try { const j = JSON.parse(txt); if (j.error && j.error.message) msg = j.error.message; } catch (e) { /* ignore */ }
-            throw new Error(msg);
+            const err = new Error(msg);
+            err.status = res.status;
+            throw err;
           });
         }
         if (res.status === 204) return null;
@@ -265,9 +267,12 @@
       return api(CAL_BASE + '/' + encodeURIComponent(entry.gcalEventId), {
         method: 'PATCH', headers: headers, body: JSON.stringify(ev),
       }).then(function () { return entry.gcalEventId; })
-        .catch(function () {
-          // Wydarzenie mogło zniknąć — utwórz nowe.
-          return createEvent(entry, ev, headers);
+        .catch(function (err) {
+          // Tylko gdy wydarzenie zostało usunięte w Kalendarzu (404/410) — utwórz nowe.
+          if (err && (err.status === 404 || err.status === 410)) {
+            return createEvent(entry, ev, headers);
+          }
+          throw err;
         });
     }
     return createEvent(entry, ev, headers);
@@ -276,7 +281,15 @@
   function createEvent(entry, ev, headers) {
     return api(CAL_BASE, { method: 'POST', headers: headers, body: JSON.stringify(ev) })
       .then(function (created) {
-        if (created && created.id) { S.setEntryGcal(entry.id, created.id); return created.id; }
+        if (created && created.id) {
+          if (!S.entryById(entry.id)) {
+            // Wpis został usunięty (np. „Cofnij") zanim Google odpowiedział — posprzątaj wydarzenie.
+            removeEvent(created.id);
+            return null;
+          }
+          S.setEntryGcal(entry.id, created.id);
+          return created.id;
+        }
         return null;
       });
   }
@@ -288,15 +301,15 @@
       .catch(function () { return false; });
   }
 
-  /** Synchronizacja w tle — nie przerywa pracy aplikacji. */
+  /** Synchronizacja w tle — nie przerywa pracy aplikacji ani nie wymusza logowania bez połączenia. */
   function autoPush(entry) {
-    if (!entry) return;
+    if (!entry || !loadToken()) return;
     pushEntry(entry).catch(function (e) {
       if (SK.ui && SK.ui.toast) SK.ui.toast('Kalendarz Google: ' + e.message, 'err');
     });
   }
   function autoRemove(eventId) {
-    if (!eventId) return;
+    if (!eventId || !loadToken()) return;
     removeEvent(eventId).catch(function () { /* ignore */ });
   }
 
@@ -477,7 +490,10 @@
       const s = C.toMin(e.start);
       const en = C.toMin(e.end);
       if (s != null && (t.startMin == null || s < t.startMin)) t.startMin = s;
-      if (en != null && (t.endMin == null || en > t.endMin)) t.endMin = en;
+      if (en != null) {
+        const relEnd = (s != null && en <= s) ? en + 1440 : en;
+        if (t.endMin == null || relEnd > t.endMin) t.endMin = relEnd;
+      }
     });
     const res = {};
     Object.keys(out).forEach(function (d) {

@@ -25,11 +25,11 @@
   </script>
 
   <!-- Tailwind (lokalny build, offline) + własny design system -->
-  <link rel="stylesheet" href="tailwind.css?v=42" />
-  <link rel="stylesheet" href="css/app.css?v=42" />
+  <link rel="stylesheet" href="tailwind.css?v=43" />
+  <link rel="stylesheet" href="css/app.css?v=43" />
 
   <!-- Lucide (lokalnie, offline) -->
-  <script src="lucide.js?v=42"></script>
+  <script src="lucide.js?v=43"></script>
 </head>
 <body>
 
@@ -80,7 +80,7 @@
           <button class="btn btn-icon btn-ghost" id="theme-toggle" title="Przełącz motyw" aria-label="Przełącz motyw"><i data-lucide="moon"></i></button>
         </div>
         <div class="row between" style="padding:0 8px">
-          <span class="dim" style="font-size:.68rem">STOL-KOS v3.8</span>
+          <span class="dim" style="font-size:.68rem">STOL-KOS v3.9</span>
           <span class="dim" style="font-size:.68rem" id="storage-info">offline</span>
         </div>
       </div>
@@ -95,6 +95,9 @@
           <div class="sub" id="page-sub">Przegląd Twojej pracy</div>
         </div>
         <div class="topbar-actions">
+          <button class="timer-pill" id="topbar-timer" data-page="dashboard" title="Przejdź do stopera" hidden>
+            <span class="tp-dot"></span><span class="mono" id="topbar-timer-val">0:00:00</span>
+          </button>
           <button class="btn btn-icon btn-ghost" id="notify-btn" title="Powiadomienia" aria-label="Powiadomienia"><i data-lucide="bell"></i><span class="notify-badge" id="notify-badge" hidden></span></button>
           <button class="btn btn-icon btn-ghost only-mobile" id="m-theme-toggle" title="Motyw" aria-label="Motyw"><i data-lucide="moon"></i></button>
           <button class="btn btn-ghost btn-sm" id="palette-btn" title="Szybkie polecenia (Ctrl+K)">
@@ -121,10 +124,9 @@
   <nav class="bottom-nav" aria-label="Nawigacja">
     <button class="bn" data-page="dashboard"><i data-lucide="layout-dashboard"></i><span>Pulpit</span></button>
     <button class="bn" data-page="entries"><i data-lucide="list-checks"></i><span>Wpisy</span></button>
-    <button class="bn" data-page="calendar"><i data-lucide="calendar-days"></i><span>Kalendarz</span></button>
     <button class="bn" data-page="add"><i data-lucide="plus-circle"></i><span>Dodaj</span></button>
-    <button class="bn" data-page="stats"><i data-lucide="bar-chart-3"></i><span>Statystyki</span></button>
-    <button class="bn" data-page="settings"><i data-lucide="settings-2"></i><span>Ustawienia</span></button>
+    <button class="bn" data-page="calendar"><i data-lucide="calendar-days"></i><span>Kalendarz</span></button>
+    <button class="bn" id="bn-more" data-action="mobile:menu"><i data-lucide="menu"></i><span>Więcej</span></button>
   </nav>
 
   <!-- roots -->
@@ -140,16 +142,16 @@
     </div>
   </div>
 
-  <!-- skrypty aplikacji (v=35 — wymusza świeże pliki zamiast starego cache) -->
-  <script src="js/compute.js?v=42"></script>
-  <script src="js/store.js?v=42"></script>
-  <script src="js/google.js?v=42"></script>
-  <script src="js/sync.js?v=42"></script>
-  <script src="js/ui.js?v=42"></script>
-  <script src="js/notify.js?v=42"></script>
-  <script src="js/auth.js?v=42"></script>
-  <script src="js/views.js?v=42"></script>
-  <script src="js/actions.js?v=42"></script>
-  <script src="js/main.js?v=42"></script>
+  <!-- skrypty aplikacji -->
+  <script src="js/compute.js?v=43"></script>
+  <script src="js/store.js?v=43"></script>
+  <script src="js/google.js?v=43"></script>
+  <script src="js/sync.js?v=43"></script>
+  <script src="js/ui.js?v=43"></script>
+  <script src="js/notify.js?v=43"></script>
+  <script src="js/auth.js?v=43"></script>
+  <script src="js/views.js?v=43"></script>
+  <script src="js/actions.js?v=43"></script>
+  <script src="js/main.js?v=43"></script>
 </body>
 </html>

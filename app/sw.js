@@ -1,28 +1,28 @@
 // ============================================================
 //  stol-kos — Service Worker (offline-first)
 // ============================================================
-const CACHE = 'stol-kos-v23';
+const CACHE = 'stol-kos-v24';
 const ASSETS = [
   './',
   './index.html',
-  './tailwind.css?v=42',
-  './css/app.css?v=42',
-  './lucide.js?v=42',
+  './tailwind.css?v=43',
+  './css/app.css?v=43',
+  './lucide.js?v=43',
   './manifest.json',
   './icon.svg',
   './icon-192.png',
   './icon-512.png',
   './icon-maskable-512.png',
-  './js/compute.js?v=42',
-  './js/store.js?v=42',
-  './js/google.js?v=42',
-  './js/sync.js?v=42',
-  './js/ui.js?v=42',
-  './js/notify.js?v=42',
-  './js/auth.js?v=42',
-  './js/views.js?v=42',
-  './js/actions.js?v=42',
-  './js/main.js?v=42',
+  './js/compute.js?v=43',
+  './js/store.js?v=43',
+  './js/google.js?v=43',
+  './js/sync.js?v=43',
+  './js/ui.js?v=43',
+  './js/notify.js?v=43',
+  './js/auth.js?v=43',
+  './js/views.js?v=43',
+  './js/actions.js?v=43',
+  './js/main.js?v=43',
 ];
 
 self.addEventListener('install', (e) => {

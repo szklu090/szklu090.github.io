@@ -165,7 +165,8 @@
       })
       .then(finish)
       .then(function (data) {
-        notifyLog('sync', 'Pobrano dane z serwera', (data.entries || 0) + ' wpisów');
+        const count = Array.isArray(data.entries) ? data.entries.length : 0;
+        notifyLog('sync', 'Pobrano dane z serwera', count + ' wpisów');
         return data;
       });
   }
@@ -200,9 +201,10 @@
   function applyRemote(data) {
     const keep = Object.assign({ url: '', token: '', auto: true }, cfg());
     if (timer) { root.clearTimeout(timer); timer = null; }
+    blockedToken = null;
     suspended = true;
     try {
-      S.importData(data);
+      S.importData(data, { skipSnapshot: true });
       const st = S.get();
       st.settings.sync = Object.assign({ url: '', token: '', auto: true }, keep);
       S.save();
@@ -300,6 +302,7 @@
     status: status, payload: payload, push: push, pull: pull, applyRemote: applyRemote,
     bootstrap: bootstrap, hasData: hasData,
     schedule: schedule, init: init, url: url, deviceName: deviceName,
+    clearBlocked: function () { blockedToken = null; },
     suspend: function (v) { suspended = !!v; },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

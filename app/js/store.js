@@ -103,7 +103,7 @@
     s.projects = projs.map((pr, i) => ({
       id: str(pr.id, 'p' + i),
       name: str(pr.name, 'Projekt ' + (i + 1)),
-      color: str(pr.color, '#84cc16'),
+      color: C.sanitizeColor(str(pr.color, '#84cc16'), '#84cc16'),
       rate: pr.rate == null || pr.rate === '' ? null : num(pr.rate, null),
       budget: num(pr.budget, 0),
       archived: !!pr.archived,
@@ -137,8 +137,11 @@
       updatedAt: str(x.updatedAt, new Date().toISOString()),
     }));
 
-    s.timer = raw.timer && raw.timer.start ? {
+    s.timer = raw.timer && (raw.timer.start || raw.timer.startedAt) ? {
       start: num(raw.timer.start, Date.now()),
+      startedAt: num(raw.timer.startedAt || raw.timer.start, Date.now()),
+      pausedAt: raw.timer.pausedAt ? num(raw.timer.pausedAt, null) : null,
+      accumulatedMs: Math.max(0, num(raw.timer.accumulatedMs, 0)),
       projectId: raw.timer.projectId || null,
       note: str(raw.timer.note, 'Stoper'),
     } : null;
@@ -246,8 +249,9 @@
   function amountOf(entry) { return C.amountFor(entry, rateOf(entry), state.settings); }
 
   /* ---- entries ---- */
-  function addEntry(data) {
-    const entry = {
+  function buildEntry(data) {
+    const now = new Date().toISOString();
+    return {
       id: C.uid(),
       date: data.date,
       start: data.start,
@@ -256,13 +260,48 @@
       rate: data.rate == null || data.rate === '' ? null : num(data.rate, null),
       projectId: data.projectId || null,
       note: str(data.note, ''),
-      createdAt: new Date().toISOString(),
-      editedAt: new Date().toISOString(),
+      createdAt: now,
+      editedAt: now,
     };
+  }
+  function addEntry(data) {
+    const entry = buildEntry(data);
     state.entries.push(entry);
     sortEntries();
     save();
     return entry;
+  }
+  function addEntriesBatch(list) {
+    const created = (list || []).map(buildEntry);
+    if (!created.length) return [];
+    state.entries.push.apply(state.entries, created);
+    sortEntries();
+    save();
+    return created;
+  }
+  function bulkDeleteEntries(ids) {
+    const set = new Set(ids || []);
+    if (!set.size) return [];
+    const removed = state.entries.filter(e => set.has(e.id));
+    if (!removed.length) return [];
+    state.entries = state.entries.filter(e => !set.has(e.id));
+    save();
+    return removed;
+  }
+  function bulkUpdateEntries(ids, patch) {
+    const set = new Set(ids || []);
+    if (!set.size) return 0;
+    let count = 0;
+    const now = new Date().toISOString();
+    state.entries.forEach(e => {
+      if (!set.has(e.id)) return;
+      if (patch.projectId !== undefined) e.projectId = patch.projectId || null;
+      if (patch.rate !== undefined) e.rate = patch.rate == null || patch.rate === '' ? null : num(patch.rate, null);
+      e.editedAt = now;
+      count++;
+    });
+    if (count) save();
+    return count;
   }
   function updateEntry(id, data) {
     const e = state.entries.find(x => x.id === id);
@@ -336,7 +375,7 @@
   function addProject(data) {
     const p = {
       id: C.uid(), name: str(data.name, 'Projekt').trim() || 'Projekt',
-      color: str(data.color, '#84cc16'),
+      color: C.sanitizeColor(str(data.color, '#84cc16'), '#84cc16'),
       rate: data.rate == null || data.rate === '' ? null : num(data.rate, null),
       budget: num(data.budget, 0), archived: false,
       createdAt: new Date().toISOString(),
@@ -346,7 +385,7 @@
   function updateProject(id, data) {
     const p = projectById(id); if (!p) return null;
     if (data.name != null) p.name = str(data.name, p.name).trim() || p.name;
-    if (data.color != null) p.color = str(data.color, p.color);
+    if (data.color != null) p.color = C.sanitizeColor(str(data.color, p.color), p.color);
     if (data.rate !== undefined) p.rate = data.rate == null || data.rate === '' ? null : num(data.rate, null);
     if (data.budget != null) p.budget = num(data.budget, 0);
     if (data.archived != null) p.archived = !!data.archived;
@@ -365,12 +404,17 @@
     return state.settlements.find(s => s.month === month && (s.projectId || null) === (projectId || null)) || null;
   }
   function setSettlement(month, projectId, paid) {
+    return updateSettlement(month, projectId, { paid: !!paid });
+  }
+  function updateSettlement(month, projectId, patch) {
     let s = settlement(month, projectId);
     if (!s) {
       s = { id: C.uid(), month, projectId: projectId || null, paid: false, note: '', updatedAt: new Date().toISOString() };
       state.settlements.push(s);
     }
-    s.paid = !!paid; s.updatedAt = new Date().toISOString();
+    if (patch && patch.paid !== undefined) s.paid = !!patch.paid;
+    if (patch && patch.note !== undefined) s.note = str(patch.note, '');
+    s.updatedAt = new Date().toISOString();
     save(); return s;
   }
 
@@ -389,6 +433,17 @@
     };
     state.templates.push(t); save(); return t;
   }
+  function updateTemplate(id, data) {
+    const t = templateById(id); if (!t) return null;
+    if (data.name != null) t.name = str(data.name, t.name).trim() || t.name;
+    if (data.start != null) t.start = str(data.start, t.start);
+    if (data.end != null) t.end = str(data.end, t.end);
+    if (data.breakMin != null) t.breakMin = Math.max(0, num(data.breakMin, 0));
+    if (data.projectId !== undefined) t.projectId = data.projectId || null;
+    if (data.note != null) t.note = str(data.note, '');
+    if (data.rate !== undefined) t.rate = data.rate == null || data.rate === '' ? null : num(data.rate, null);
+    save(); return t;
+  }
   function deleteTemplate(id) {
     const before = state.templates.length;
     state.templates = state.templates.filter(t => t.id !== id);
@@ -398,19 +453,44 @@
 
   /* ---- timer ---- */
   function startTimer(projectId, note) {
-    state.timer = { start: Date.now(), projectId: projectId || null, note: note || 'Stoper' };
+    const now = Date.now();
+    state.timer = { start: now, startedAt: now, pausedAt: null, accumulatedMs: 0, projectId: projectId || null, note: note || 'Stoper' };
     save(); return state.timer;
+  }
+  function pauseTimer() {
+    if (!state.timer || state.timer.pausedAt) return state.timer;
+    const now = Date.now();
+    state.timer.accumulatedMs = Math.max(0, num(state.timer.accumulatedMs, 0)) + Math.max(0, now - state.timer.start);
+    state.timer.pausedAt = now;
+    save(); return state.timer;
+  }
+  function resumeTimer() {
+    if (!state.timer || !state.timer.pausedAt) return state.timer;
+    state.timer.start = Date.now();
+    state.timer.pausedAt = null;
+    save(); return state.timer;
+  }
+  function timerElapsedMs() {
+    if (!state.timer) return 0;
+    const acc = Math.max(0, num(state.timer.accumulatedMs, 0));
+    if (state.timer.pausedAt) return acc;
+    return acc + Math.max(0, Date.now() - state.timer.start);
   }
   function stopTimer() {
     if (!state.timer) return null;
-    const started = new Date(state.timer.start);
-    const elapsedMin = Math.max(1, Math.round((Date.now() - started.getTime()) / 60000));
-    const endDate = new Date(started.getTime() + elapsedMin * 60000);
+    const workMs = timerElapsedMs();
+    const elapsedMin = Math.max(1, Math.round(workMs / 60000));
+    const startedAt = num(state.timer.startedAt || state.timer.start, Date.now());
+    const started = new Date(startedAt);
+    const totalWallMin = Math.max(elapsedMin, Math.round((Date.now() - startedAt) / 60000));
+    const clampedWallMin = totalWallMin >= 1440 ? 1439 : totalWallMin;
+    const breakMin = Math.max(0, clampedWallMin - elapsedMin);
+    const endDate = new Date(startedAt + clampedWallMin * 60000);
     const entry = addEntry({
       date: C.dateKey(started),
       start: C.pad2(started.getHours()) + ':' + C.pad2(started.getMinutes()),
       end: C.pad2(endDate.getHours()) + ':' + C.pad2(endDate.getMinutes()),
-      breakMin: 0,
+      breakMin: breakMin,
       rate: null,
       projectId: state.timer.projectId,
       note: state.timer.note || 'Stoper',
@@ -419,8 +499,7 @@
     return { entry, elapsedMin };
   }
   function timerElapsedMin() {
-    if (!state.timer) return 0;
-    return Math.max(0, Math.floor((Date.now() - state.timer.start) / 60000));
+    return Math.floor(timerElapsedMs() / 60000);
   }
 
   /* ---- dane ---- */
@@ -459,9 +538,9 @@
       sheetsExported: state.sheetsExported, notifiedMonths: state.notifiedMonths,
     };
   }
-  function importData(obj) {
+  function importData(obj, opts) {
     if (!obj || !Array.isArray(obj.entries)) throw new Error('Nieprawidłowy plik kopii zapasowej');
-    snapshot('import');
+    if (!opts || !opts.skipSnapshot) snapshot('import');
     replace(obj);
     return state;
   }
@@ -504,11 +583,11 @@
   SK.store = {
     KEY, SNAP_KEY, load, save, get, replace, defaults, normalize, onSave,
     projectById, rateOf, amountOf,
-    addEntry, updateEntry, deleteEntry, restoreEntry, duplicateEntry, entryById, sortEntries, setEntryGcal,
+    addEntry, addEntriesBatch, updateEntry, deleteEntry, bulkDeleteEntries, bulkUpdateEntries, restoreEntry, duplicateEntry, entryById, sortEntries, setEntryGcal,
     addProject, updateProject, deleteProject,
-    settlement, setSettlement,
-    templateById, addTemplate, deleteTemplate,
-    startTimer, stopTimer, timerElapsedMin,
+    settlement, setSettlement, updateSettlement,
+    templateById, addTemplate, updateTemplate, deleteTemplate,
+    startTimer, pauseTimer, resumeTimer, stopTimer, timerElapsedMs, timerElapsedMin,
     exportData, importData, clearAll, seedDemo,
     snapshot, snapshotInfo, restoreSnapshot, markBackup,
     monthExport, markMonthExported, clearMonthExport, addNotified, removeNotified,

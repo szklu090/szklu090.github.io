@@ -59,7 +59,10 @@
     rootEl.classList.add('open');
     doc.body.style.overflow = 'hidden';
     rootEl.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeModal));
-    rootEl.addEventListener('click', (e) => { if (e.target === rootEl) closeModal(); });
+    if (!rootEl.dataset.backdropWired) {
+      rootEl.dataset.backdropWired = '1';
+      rootEl.addEventListener('click', (e) => { if (e.target === rootEl) closeModal(); });
+    }
     refresh();
     if (typeof cfg.onOpen === 'function') cfg.onOpen(rootEl.querySelector('.modal'));
     modalCleanup = () => {};
@@ -136,6 +139,11 @@
     new FormData(form).forEach((v, k) => { o[k] = typeof v === 'string' ? v.trim() : v; });
     return o;
   }
+  function formToRawObject(form) {
+    const o = {};
+    new FormData(form).forEach((v, k) => { o[k] = v; });
+    return o;
+  }
   function download(filename, content, mime) {
     const blob = new Blob([content], { type: mime || 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -148,5 +156,5 @@
     return openModal({ title: 'Potwierdzenie', body: html, footer: '<button class="btn btn-ghost" data-close>Anuluj</button>', onOpen });
   }
 
-  SK.ui = { refresh, icon, qs, qsa, esc, toast, openModal, closeModal, confirmDialog, promptDialog, applyTheme, toggleTheme, debounce, formToObject, download };
+  SK.ui = { refresh, icon, qs, qsa, esc, toast, openModal, closeModal, confirmDialog, promptDialog, applyTheme, toggleTheme, debounce, formToObject, formToRawObject, download };
 })(typeof window !== 'undefined' ? window : globalThis);

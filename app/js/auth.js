@@ -129,10 +129,11 @@
   }
 
   function enter(userData, token, remember) {
+    const rem = remember !== false;
     session = token
-      ? { token: token, user: userData, at: new Date().toISOString() }
-      : { legacy: true, user: userData };
-    writeSession(session, remember);
+      ? { token: token, user: userData, remember: rem, at: new Date().toISOString() }
+      : { legacy: true, user: userData, remember: rem };
+    writeSession(session, rem);
     lockedFlag = false;
     mode = 'app';
     lastError = '';
@@ -160,7 +161,7 @@
         return api({ action: 'me', token: session.token }).then(function (res) {
           if (res && res.ok && res.user) {
             session.user = res.user;
-            writeSession(session, true);
+            writeSession(session, session.remember !== false);
             lockedFlag = false;
             mode = 'app';
             if (res.user.role === 'owner') loadUsers();

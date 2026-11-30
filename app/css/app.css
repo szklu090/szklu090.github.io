@@ -132,6 +132,7 @@ body {
 .btn-ghost:hover { background: var(--panel-2); color: var(--text); }
 .btn-danger { background: rgba(244,63,94,.14); border-color: rgba(244,63,94,.35); color: #fda4af; }
 .btn-danger:hover { background: rgba(244,63,94,.24); }
+html[data-theme="light"] .btn-danger { color: #be123c; background: rgba(244,63,94,.10); border-color: rgba(244,63,94,.30); }
 .btn-sm { padding: 7px 11px; font-size: .78rem; border-radius: 10px; }
 .btn-icon { padding: 9px; border-radius: 11px; }
 .btn-block { width: 100%; }
@@ -191,6 +192,13 @@ body {
 .bars .bar.zero { background: var(--border); }
 .bars .bar-wrap.today .bar { box-shadow: 0 0 0 2px var(--accent), 0 0 18px -4px var(--accent); }
 .bars-year { height: 220px; }
+.bars-dense { gap: 3px; }
+.bars-dense .bar { max-width: 18px; border-radius: 5px 5px 3px 3px; }
+.bars-dense .bar-val { font-size: .54rem; white-space: nowrap; }
+@media (max-width: 680px) {
+  .bars-dense { gap: 2px; }
+  .bars-dense .bar-val { display: none; }
+}
 
 /* heatmap */
 .heat { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 1fr); gap: 4px; overflow-x: auto; padding-bottom: 4px; }
@@ -266,6 +274,13 @@ body {
 .badge.bad { background: rgba(244,63,94,.15); color: #fda4af; }
 .badge.info { background: rgba(34,211,238,.15); color: #67e8f9; }
 .badge.gcal { background: rgba(59,130,246,.16); color: #93c5fd; }
+html[data-theme="light"] .badge.ok { background: rgba(22,163,74,.14); color: #15803d; }
+html[data-theme="light"] .badge.warn { background: rgba(217,119,6,.14); color: #b45309; }
+html[data-theme="light"] .badge.bad { background: rgba(225,29,72,.12); color: #be123c; }
+html[data-theme="light"] .badge.info { background: rgba(8,145,178,.14); color: #0e7490; }
+html[data-theme="light"] .badge.gcal { background: rgba(37,99,235,.14); color: #1d4ed8; }
+html[data-theme="light"] .reminder > svg { color: #b45309; }
+html[data-theme="light"] .auth-error { color: #be123c; background: rgba(225,29,72,.10); border-color: rgba(225,29,72,.28); }
 
 /* ---------- Przypomnienie o rozliczeniu miesiąca ---------- */
 .reminder {
@@ -336,6 +351,16 @@ body {
 
 /* ---------- Powiadomienia (dzwonek) ---------- */
 .notify-badge { position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; background: var(--danger); color: #fff; font-size: .62rem; font-weight: 800; line-height: 16px; text-align: center; box-shadow: 0 0 0 2px var(--panel-solid); }
+.notify-badge[hidden], .timer-pill[hidden] { display: none; }
+.timer-pill {
+  display: inline-flex; align-items: center; gap: 7px; padding: 6px 11px; border-radius: 999px;
+  border: 1px solid rgba(244,63,94,.38); background: rgba(244,63,94,.12); color: var(--text);
+  font-size: .78rem; font-weight: 800; cursor: pointer; transition: transform .12s, background .15s;
+}
+.timer-pill:hover { background: rgba(244,63,94,.20); transform: translateY(-1px); }
+.timer-pill .tp-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); animation: pulse 1.4s infinite; }
+.timer-pill.paused { border-color: rgba(245,158,11,.42); background: rgba(245,158,11,.14); }
+.timer-pill.paused .tp-dot { background: var(--warn); animation: none; }
 #notify-btn, #m-notify { position: relative; }
 #notify-btn.has-unread svg, #m-notify.has-unread svg { color: var(--accent); }
 .notify-root { position: fixed; inset: 0; z-index: 128; display: none; justify-content: flex-end; align-items: flex-start; background: rgba(2,6,23,.5); backdrop-filter: blur(4px); }
@@ -547,8 +572,49 @@ body.auth-locked .app-shell, body.auth-locked .bottom-nav { display: none !impor
 }
 
 @media print {
-  .sidebar, .topbar, .bottom-nav, .mobile-top, .fab, .toast-root, .modal-root, .palette-root, .auth-root { display: none !important; }
+  .sidebar, .topbar, .bottom-nav, .mobile-top, .fab, .toast-root, .modal-root, .palette-root, .auth-root, .bulk-bar, .no-print { display: none !important; }
   body { background: #fff; color: #000; }
   .card { box-shadow: none; border: 1px solid #ddd; background: #fff; }
   .app-shell { grid-template-columns: 1fr; }
 }
+
+/* ---------- Nowe komponenty (pasek zaznaczania, nakładanie, zakres dni, menu mobilne) ---------- */
+.bulk-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 12px 14px; margin-top: 12px; border-radius: 13px;
+  border: 1px solid rgba(132,204,22,.35);
+  background: linear-gradient(90deg, rgba(132,204,22,.12), rgba(34,211,238,.08));
+}
+.entry.selectable { grid-template-columns: auto 108px 1fr auto auto; }
+.entry.selected { border-color: var(--accent); background: rgba(132,204,22,.08); }
+.entry-chk { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
+@media (max-width: 680px) {
+  .entry.selectable { grid-template-columns: auto 64px 1fr auto; }
+}
+
+.overlap-warn {
+  display: flex; align-items: flex-start; gap: 8px; padding: 9px 11px; margin-top: 10px;
+  border-radius: 10px; border: 1px solid rgba(245,158,11,.38); background: rgba(245,158,11,.12);
+  font-size: .76rem; color: var(--text);
+}
+.overlap-warn svg { width: 16px; height: 16px; color: var(--warn); flex: 0 0 16px; margin-top: 1px; }
+
+.batch-days { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.batch-day {
+  display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px; border-radius: 9px;
+  border: 1px solid var(--border-strong); background: var(--panel-2); font-size: .78rem; font-weight: 700; cursor: pointer; user-select: none;
+}
+.batch-day input { accent-color: var(--accent); }
+.batch-day:has(input:checked) { border-color: var(--accent); background: rgba(132,204,22,.14); color: var(--text); }
+
+.mobile-menu-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.mobile-menu-tile {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 14px;
+  border-radius: 14px; border: 1px solid var(--border-strong); background: var(--panel-2);
+  color: var(--text); font-weight: 700; font-size: .88rem; cursor: pointer; text-align: left;
+}
+.mobile-menu-tile svg { width: 20px; height: 20px; color: var(--accent); }
+.mobile-menu-tile.active { border-color: var(--accent); background: rgba(132,204,22,.12); }
+
+.breakdown-bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: var(--border); gap: 2px; margin: 10px 0 12px; }
+.breakdown-bar > span { display: block; height: 100%; border-radius: 999px; }

@@ -62,14 +62,21 @@
   function refresh() {
     render(current);
     updateChrome();
-    if (current === 'dashboard') tick();
+    tick();
   }
 
   function go(page, opts) {
     if (!V.meta[page]) page = 'dashboard';
     current = page;
+    try { U.closeModal(); } catch (e) { /* ignore */ }
+    try { if (SK.notify) SK.notify.close(); } catch (e) { /* ignore */ }
+    if (paletteOpen) closePalette();
     doc.querySelectorAll('.page').forEach(function (p) { p.classList.toggle('active', p.id === 'page-' + page); });
     doc.querySelectorAll('[data-page]').forEach(function (b) { b.classList.toggle('active', b.dataset.page === page); });
+    const moreBtn = doc.getElementById('bn-more');
+    if (moreBtn) {
+      moreBtn.classList.toggle('active', ['stats', 'settlements', 'projects', 'settings'].indexOf(page) >= 0);
+    }
     refresh();
     if (!opts || !opts.silent) {
       try { history.replaceState(null, '', '#' + page); } catch (e) { /* ignore */ }
@@ -82,14 +89,25 @@
      ============================================================ */
   function tick() {
     const st = S.get();
-    if (!st.timer) return;
-    const el = doc.getElementById('timer-big');
-    if (!el) return;
-    const sec = Math.max(0, Math.floor((Date.now() - st.timer.start) / 1000));
+    const pill = doc.getElementById('topbar-timer');
+    const pillVal = doc.getElementById('topbar-timer-val');
+    if (!st.timer) {
+      if (pill) pill.setAttribute('hidden', '');
+      return;
+    }
+    const ms = S.timerElapsedMs ? S.timerElapsedMs() : Math.max(0, Date.now() - st.timer.start);
+    const sec = Math.max(0, Math.floor(ms / 1000));
     const h = Math.floor(sec / 3600);
     const m = Math.floor((sec % 3600) / 60);
     const s = sec % 60;
-    el.textContent = h + ':' + C.pad2(m) + ':' + C.pad2(s);
+    const text = h + ':' + C.pad2(m) + ':' + C.pad2(s);
+    const el = doc.getElementById('timer-big');
+    if (el) el.textContent = text;
+    if (pill && pillVal) {
+      pillVal.textContent = text;
+      pill.classList.toggle('paused', !!st.timer.pausedAt);
+      pill.removeAttribute('hidden');
+    }
   }
 
   /* ============================================================
@@ -109,12 +127,10 @@
     render(group);
     updateChrome();
     current = saved;
-    if (el.id) {
-      const again = doc.getElementById(el.id);
-      if (again) {
-        again.focus();
-        try { again.setSelectionRange(again.value.length, again.value.length); } catch (e) { /* ignore */ }
-      }
+    const again = el.id ? doc.getElementById(el.id) : doc.querySelector('[data-filter="' + path + '"]');
+    if (again) {
+      again.focus();
+      try { if (typeof again.setSelectionRange === 'function') again.setSelectionRange(again.value.length, again.value.length); } catch (e) { /* ignore */ }
     }
   }
 
@@ -136,6 +152,7 @@
       { label: 'Projekty', ico: 'folder-kanban', hint: 'strona', run: function () { go('projects'); } },
       { label: 'Ustawienia', ico: 'settings-2', hint: 'strona', run: function () { go('settings'); } },
       { label: 'Uruchom stoper', ico: 'play', hint: 'akcja', run: function () { S.startTimer(null, 'Stoper'); go('dashboard'); U.toast('Stoper uruchomiony', 'ok'); } },
+      { label: 'Wstrzymaj / wznów stoper', ico: 'pause', hint: 'akcja', run: function () { const t = S.get().timer; if (!t) { U.toast('Stoper nie działa', 'info'); return; } A.run(t.pausedAt ? 'timer:resume' : 'timer:pause'); } },
       { label: 'Zatrzymaj stoper', ico: 'square', hint: 'akcja', run: function () { A.run('timer:stop'); } },
       { label: 'Przełącz motyw', ico: 'moon', hint: 'akcja', run: function () { U.toggleTheme(); } },
       { label: 'Kopia zapasowa JSON', ico: 'download', hint: 'dane', run: function () { A.run('data:export-json'); } },
@@ -148,6 +165,23 @@
     if (SK.auth && SK.auth.user && SK.auth.user()) {
       items.push({ label: 'Wyloguj', ico: 'log-out', hint: 'konto', run: function () { A.run('auth:logout'); } });
     }
+    (S.get().templates || []).forEach(function (t) {
+      items.push({
+        label: 'Szablon: ' + t.name + ' (' + t.start + '–' + t.end + ')',
+        ico: 'bookmark', hint: 'szablon',
+        run: function () {
+          go('add');
+          setTimeout(function () {
+            const form = doc.querySelector('form[data-form="add"]');
+            if (!form) return;
+            const set = function (n, v) { if (form.elements[n]) form.elements[n].value = v; };
+            set('start', t.start); set('end', t.end); set('breakMin', t.breakMin); set('note', t.note);
+            set('projectId', t.projectId || ''); set('rate', t.rate == null ? '' : t.rate);
+            V.updateAddPreview();
+          }, 0);
+        },
+      });
+    });
     S.get().entries.slice(-40).reverse().forEach(function (e) {
       items.push({
         label: (e.note || V.projectName(e.projectId)) + ' · ' + e.date + ' ' + e.start + '–' + e.end,
@@ -266,13 +300,24 @@
       if (live) { setFilter(live); return; }
       if (e.target.closest && e.target.closest('form[data-form="add"]')) V.updateAddPreview();
     });
+    doc.addEventListener('reset', function (e) {
+      if (e.target && e.target.matches && e.target.matches('form[data-form="add"]')) {
+        setTimeout(V.updateAddPreview, 0);
+      }
+    });
 
     // klawiatura
     doc.addEventListener('keydown', function (e) {
       if (SK.auth && SK.auth.locked && SK.auth.locked()) return;
       const tag = (e.target.tagName || '').toLowerCase();
       const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); return; }
+      const modalOpen = !!(doc.getElementById('modal-root') && doc.getElementById('modal-root').classList.contains('open'));
+      const notifyOpen = !!(doc.getElementById('notify-root') && doc.getElementById('notify-root').classList.contains('open'));
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (paletteOpen) closePalette(); else openPalette();
+        return;
+      }
       if (paletteOpen) {
         if (e.key === 'Escape') closePalette();
         else if (e.key === 'ArrowDown') { e.preventDefault(); movePalette(1); }
@@ -281,6 +326,7 @@
         return;
       }
       if (e.key === 'Escape') { try { if (SK.notify) SK.notify.close(); } catch (err) { /* ignore */ } U.closeModal(); return; }
+      if (modalOpen || notifyOpen) return;
       if (!typing && (e.key === 'n' || e.key === 'N')) { e.preventDefault(); go('add'); }
       if (!typing && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); go('calendar'); }
       if (!typing && e.key === '/') { e.preventDefault(); openPalette(); }
@@ -302,6 +348,7 @@
 
     // routing hash
     root.addEventListener('hashchange', function () {
+      if (SK.auth && SK.auth.locked && SK.auth.locked()) return;
       const h = (root.location.hash || '').replace('#', '');
       if (h && V.meta[h] && h !== current) go(h, { silent: true });
     });
@@ -401,6 +448,7 @@
   function init() {
     const st = S.load();
     U.applyTheme(st.profile.theme || 'dark');
+    const linkedUrl = applySyncFromUrl();
     // Logowanie: ekran logowania / pierwsza konfiguracja konta.
     let authReady = null;
     try { if (SK.auth && SK.auth.init) authReady = SK.auth.init(); } catch (e) { /* ignore */ }
@@ -415,7 +463,6 @@
         }
       });
     }
-    const linkedUrl = applySyncFromUrl();
 
     const h = (root.location.hash || '').replace('#', '');
     current = V.meta[h] ? h : 'dashboard';

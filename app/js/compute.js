@@ -215,9 +215,130 @@
 
   function currentStreak(entries) {
     const days = new Set((entries || []).map(e => e.date));
-    let streak = 0; let d = startOfDay(new Date());
+    let streak = 0;
+    let d = startOfDay(new Date());
+    if (!days.has(dateKey(d))) d = addDays(d, -1);
     while (days.has(dateKey(d))) { streak++; d = addDays(d, -1); }
     return streak;
+  }
+
+  /** Dokładna liczba minut wpisu w oknie nocnym. */
+  function nightMinutes(entry, settings) {
+    if (!entry) return 0;
+    const s = toMin(entry.start), e = toMin(entry.end);
+    if (s === null || e === null || s === e) return 0;
+    const st = settings || {};
+    const shift = toIntervals(s, e);
+    const night = nightIntervals((st.nightStart ?? 22) * 60, (st.nightEnd ?? 6) * 60);
+    let mins = 0;
+    shift.forEach(([a, b]) => {
+      night.forEach(([c, d]) => {
+        const lo = Math.max(a, c), hi = Math.min(b, d);
+        if (hi > lo) mins += hi - lo;
+      });
+    });
+    return Math.min(mins, durationMin(entry));
+  }
+
+  /** Rozbicie czasu i stawek na godziny zwykłe, weekendowe, nocne i nadgodziny. */
+  function breakdown(entries, rateOf, settings) {
+    const st = settings || {};
+    let totalM = 0, regularM = 0, weekendM = 0, nightM = 0, otM = 0, totalA = 0;
+    (entries || []).forEach(e => {
+      const dm = durationMin(e);
+      if (dm <= 0) return;
+      totalM += dm;
+      totalA += amountFor(e, rateOf(e), st);
+      const ot = overtimeMin(e, st);
+      otM += ot;
+      const isWknd = st.applyWeekend !== false && isWeekend(e.date);
+      const nm = nightMinutes(e, st);
+      if (isWknd) weekendM += dm;
+      else if (nm > 0 && Number(st.nightMultiplier ?? 1) > 1) nightM += nm;
+      if (!isWknd) regularM += Math.max(0, dm - ot - (Number(st.nightMultiplier ?? 1) > 1 ? nm : 0));
+    });
+    return {
+      totalMin: totalM,
+      regularMin: regularM,
+      weekendMin: weekendM,
+      nightMin: nightM,
+      overtimeMin: otM,
+      totalAmount: totalA,
+      effectiveRate: totalM > 0 ? totalA / (totalM / 60) : 0,
+    };
+  }
+
+  /** Wykrywa wpisy nakładające się czasowo na podany wpis (obsługuje zmiany przez północ). */
+  function entryAbsIntervals(entry) {
+    if (!entry || !entry.date) return [];
+    const s = toMin(entry.start), e = toMin(entry.end);
+    if (s === null || e === null || s === e) return [];
+    // Używamy liczby dni od epoki w czasie lokalnym, by uniknąć przesunięć DST.
+    const d = parseDateKey(entry.date);
+    const dayIdx = Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000);
+    const startAbs = dayIdx * 1440 + s;
+    const endAbs = dayIdx * 1440 + (e > s ? e : e + 1440);
+    return [[startAbs, endAbs]];
+  }
+
+  function findOverlaps(entries, candidate, ignoreId) {
+    const cInt = entryAbsIntervals(candidate);
+    if (!cInt.length) return [];
+    const [ca, cb] = cInt[0];
+    return (entries || []).filter(e => {
+      if (!e || e.id === ignoreId) return false;
+      const eInt = entryAbsIntervals(e);
+      if (!eInt.length) return false;
+      const [ea, eb] = eInt[0];
+      return ca < eb && ea < cb;
+    });
+  }
+
+  /** Zwraca listę kluczy dat od fromKey do toKey pasujących do wybranych dni tygodnia (0=Nd..6=So). */
+  function expandDateRange(fromKey, toKey, weekdays) {
+    if (!fromKey || !toKey || fromKey > toKey) return [];
+    const allowed = Array.isArray(weekdays) && weekdays.length ? new Set(weekdays.map(Number)) : null;
+    const out = [];
+    let d = parseDateKey(fromKey);
+    const end = parseDateKey(toKey);
+    let guard = 0;
+    while (d.getTime() <= end.getTime() && guard++ < 366) {
+      if (!allowed || allowed.has(d.getDay())) out.push(dateKey(d));
+      d = addDays(d, 1);
+    }
+    return out;
+  }
+
+  /** Prognoza miesięczna (dla bieżącego miesiąca). */
+  function monthProjection(entries, monthKey, rateOf, settings, nowDate) {
+    const now = nowDate instanceof Date ? nowDate : new Date();
+    const curKey = dateKey(now).slice(0, 7);
+    if (monthKey !== curKey) return null;
+    const d = parseDateKey(monthKey + '-01');
+    const totalDays = endOfMonth(d).getDate();
+    const elapsedDays = Math.max(1, now.getDate());
+    const from = dateKey(startOfMonth(d)), to = dateKey(endOfMonth(d));
+    const list = (entries || []).filter(e => e.date >= from && e.date <= to);
+    if (!list.length) return null;
+    const m = totalMin(list);
+    const a = sumAmount(list, rateOf, settings);
+    const factor = totalDays / elapsedDays;
+    return {
+      elapsedDays,
+      totalDays,
+      projectedMin: Math.round(m * factor),
+      projectedAmount: a * factor,
+    };
+  }
+
+  function deltaPercent(cur, prev) {
+    if (!(prev > 0)) return cur > 0 ? null : 0;
+    return Math.round(((cur - prev) / prev) * 100);
+  }
+
+  function sanitizeColor(color, fallback) {
+    const s = String(color || '').trim();
+    return /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s) ? s : (fallback || '#84cc16');
   }
 
   function bestDay(entries, rateOf, settings) {
@@ -244,8 +365,9 @@
     pad2, clamp, toMin, fromMin, fmtHM, fmtMinLong, fmtHours, money, symbol,
     dateKey, parseDateKey, addDays, startOfDay, startOfWeek, startOfMonth, endOfMonth, startOfYear,
     isWeekend, monthName, monthNameGen, dayName, dayShort, weekNumber, shortDate, fullDate,
-    durationMin, billableMin, overtimeMin, toIntervals, nightIntervals, overlapsNight, multiplierFor, amountFor,
+    durationMin, billableMin, overtimeMin, toIntervals, nightIntervals, overlapsNight, nightMinutes, multiplierFor, amountFor,
     totalMin, sumAmount, inRange, filterRange, groupByDate, byMonthOfYear, byWeekday, byProject,
-    currentStreak, bestDay, percent, uid, escapeHtml,
+    currentStreak, bestDay, breakdown, findOverlaps, expandDateRange, monthProjection, deltaPercent, sanitizeColor,
+    percent, uid, escapeHtml,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

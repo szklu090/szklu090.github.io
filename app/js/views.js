@@ -12,6 +12,7 @@
 
   const now0 = new Date();
   const START_OF_TODAY = C.dateKey(now0);
+  const todayStr = function () { return C.dateKey(new Date()); };
 
   /* Opcjonalny miesiąc z adresu (?month=RRRR-MM) — np. do udostępniania widoku. */
   const URL_MONTH = (function () {
@@ -24,10 +25,10 @@
 
   /* Stan filtrów widoków (mutowany przez akcje, nie jest zapisywany). */
   SK.viewState = {
-    entries: { mode: 'month', month: START_OF_TODAY.slice(0, 7), week: START_OF_TODAY, from: '', to: '', projectId: '', query: '' },
+    entries: { mode: 'month', month: START_OF_TODAY.slice(0, 7), week: START_OF_TODAY, from: '', to: '', projectId: '', query: '', selectMode: false, selected: {} },
     stats: { scope: 'month', month: START_OF_TODAY.slice(0, 7), year: String(now0.getFullYear()) },
     settlements: { month: START_OF_TODAY.slice(0, 7) },
-    calendar: { month: URL_MONTH || START_OF_TODAY.slice(0, 7) },
+    calendar: { month: URL_MONTH || START_OF_TODAY.slice(0, 7), projectId: '' },
     add: { date: null },
   };
 
@@ -66,9 +67,10 @@
   function barChart(items, opts) {
     const o = opts || {};
     const max = Math.max(1, Math.max.apply(null, items.map(function (i) { return i.value || 0; })));
-    return '<div class="bars' + (o.tall ? ' bars-year' : '') + '">' + items.map(function (it) {
+    return '<div class="bars' + (o.tall ? ' bars-year' : '') + (o.dense ? ' bars-dense' : '') + '">' + items.map(function (it) {
       const h = Math.round(((it.value || 0) / max) * 100);
-      return '<div class="bar-wrap' + (it.today ? ' today' : '') + '">' +
+      const tip = it.title ? ' title="' + esc(it.title) + '"' : '';
+      return '<div class="bar-wrap' + (it.today ? ' today' : '') + '"' + tip + '>' +
         '<div class="bar-val">' + (it.sub || '') + '</div>' +
         '<div class="bar-track"><div class="bar' + (it.value > 0 ? '' : ' zero') + '" style="height:' + h + '%"></div></div>' +
         '<div class="bar-label">' + esc(it.label || '') + '</div>' +
@@ -130,14 +132,19 @@
   function projectOptions(selected, allowNone) {
     const st = S.get();
     let out = allowNone ? '<option value="">— brak —</option>' : '';
-    st.projects.filter(function (p) { return !p.archived; }).forEach(function (p) {
-      out += '<option value="' + p.id + '"' + (p.id === selected ? ' selected' : '') + '>' + esc(p.name) + '</option>';
+    st.projects.filter(function (p) { return !p.archived || p.id === selected; }).forEach(function (p) {
+      out += '<option value="' + esc(p.id) + '"' + (p.id === selected ? ' selected' : '') + '>' +
+        esc(p.name) + (p.archived ? ' (archiwum)' : '') + '</option>';
     });
     return out;
   }
+  function projectColor(projectId, fallback) {
+    const p = projectId ? S.projectById(projectId) : null;
+    return p ? C.sanitizeColor(p.color, fallback || '#84cc16') : (fallback || '#64748b');
+  }
   function projectDot(projectId) {
     const p = projectId ? S.projectById(projectId) : null;
-    return p ? '<span class="dot" style="background:' + p.color + '"></span>' : '';
+    return p ? '<span class="dot" style="background:' + projectColor(projectId) + '"></span>' : '';
   }
   function projectName(projectId) {
     const p = projectId ? S.projectById(projectId) : null;
@@ -181,17 +188,33 @@
   /* ============================================================
      PULPIT
      ============================================================ */
+  function fmtTimerHMS(ms) {
+    const sec = Math.max(0, Math.floor((ms || 0) / 1000));
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    return h + ':' + C.pad2(m) + ':' + C.pad2(s);
+  }
+
   function timerCard() {
     const st = S.get();
     const t = st.timer;
     if (t) {
-      const started = new Date(t.start);
+      const started = new Date(t.startedAt || t.start);
+      const paused = !!t.pausedAt;
+      const elapsed = fmtTimerHMS(S.timerElapsedMs ? S.timerElapsedMs() : 0);
       return card('Stoper', 'timer', '<div class="row wrap between">' +
-        '<div><div class="timer-live"><span class="pulse"></span> Nagrywanie</div>' +
-        '<div class="timer-big mono" id="timer-big">0:00:00</div>' +
+        '<div>' +
+        (paused
+          ? '<div class="timer-live" style="color:var(--warn)"><span class="pulse" style="background:var(--warn);animation:none"></span> Wstrzymano</div>'
+          : '<div class="timer-live"><span class="pulse"></span> Nagrywanie</div>') +
+        '<div class="timer-big mono" id="timer-big">' + elapsed + '</div>' +
         '<div class="muted" style="font-size:.78rem">Start ' + C.pad2(started.getHours()) + ':' + C.pad2(started.getMinutes()) +
         ' · ' + esc(t.note || 'Stoper') + (t.projectId ? ' · ' + esc(projectName(t.projectId)) : '') + '</div></div>' +
         '<div class="stack">' +
+        (paused
+          ? '<button class="btn btn-primary" data-action="timer:resume">' + icon('play') + ' Wznów</button>'
+          : '<button class="btn" data-action="timer:pause">' + icon('pause') + ' Pauza</button>') +
         '<button class="btn btn-danger" data-action="timer:stop">' + icon('square') + ' Zatrzymaj i zapisz</button>' +
         '<button class="btn btn-ghost btn-sm" data-action="timer:discard">' + icon('trash-2') + ' Odrzuć</button>' +
         '</div></div>');
@@ -271,10 +294,19 @@
     const todayAmt = C.sumAmount(entries.filter(function (e) { return e.date === todayKey; }), S.rateOf, st.settings);
     const streak = C.currentStreak(entries);
 
+    // Poprzedni miesiąc (porównanie) i prognoza na koniec miesiąca
+    const prevDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const pmFrom = C.dateKey(C.startOfMonth(prevDate)), pmTo = C.dateKey(C.endOfMonth(prevDate));
+    const prevMonthAmt = C.sumAmount(entries.filter(function (e) { return e.date >= pmFrom && e.date <= pmTo; }), S.rateOf, st.settings);
+    const mDelta = C.deltaPercent(monthAmt, prevMonthAmt);
+    const deltaText = mDelta === null ? '' : (mDelta >= 0 ? ' · +' + mDelta + '% vs poprz.' : ' · ' + mDelta + '% vs poprz.');
+    const proj = C.monthProjection(entries, todayKey.slice(0, 7), S.rateOf, st.settings, now);
+    const effRate = monthMin > 0 ? monthAmt / (monthMin / 60) : 0;
+
     let html = reminderBanner() + '<div class="grid g-4">' +
       kpi('Dzisiaj', C.fmtHM(todayMin), money(todayAmt) + ' · ' + C.fmtHours(todayMin) + ' h', 'sun', 'up') +
-      kpi('Ten tydzień', C.fmtHM(weekMin), money(weekAmt), 'calendar-days') +
-      kpi('Ten miesiąc', C.fmtHM(monthMin), money(monthAmt), 'calendar-range') +
+      kpi('Ten tydzień', C.fmtHM(weekMin), money(weekAmt) + (proj ? ' · śr. ' + money(effRate) + '/h' : ''), 'calendar-days') +
+      kpi('Ten miesiąc', C.fmtHM(monthMin), money(monthAmt) + deltaText + (proj ? ' · prog. ' + money(proj.projectedAmount) : ''), 'calendar-range') +
       kpi('Seria', streak + ' dni', entries.length + ' wpisów łącznie', 'flame') +
       '</div>';
 
@@ -286,18 +318,18 @@
       const d = C.addDays(now, -i);
       const k = C.dateKey(d);
       const m = C.totalMin(entries.filter(function (e) { return e.date === k; }));
-      bars.push({ label: C.dayShort(d), value: m, sub: m ? C.fmtHours(m) : '', today: k === todayKey });
+      bars.push({ label: C.dayShort(d), value: m, sub: m ? C.fmtHours(m) : '', today: k === todayKey, title: C.fullDate(d) + ': ' + C.fmtHM(m) });
     }
 
     // projekty w miesiącu
     const pj = C.byProject(monthEntries, S.rateOf, st.settings).slice(0, 6);
     const palette = ['#84cc16', '#22d3ee', '#a78bfa', '#f59e0b', '#f43f5e', '#3b82f6'];
     const donutSeg = pj.map(function (p, i) {
-      return { value: p.min, color: p.projectId ? (S.projectById(p.projectId) || {}).color || palette[i % palette.length] : '#64748b' };
+      return { value: p.min, color: projectColor(p.projectId, palette[i % palette.length]) };
     });
     const legend = pj.length
       ? '<div class="legend">' + pj.map(function (p, i) {
-          const color = p.projectId ? (S.projectById(p.projectId) || {}).color || palette[i % palette.length] : '#64748b';
+          const color = projectColor(p.projectId, palette[i % palette.length]);
           return '<div class="li"><span class="dot" style="background:' + color + '"></span><span style="flex:1" class="truncate">' + esc(projectName(p.projectId)) + '</span><b>' + C.fmtHM(p.min) + '</b></div>';
         }).join('') + '</div>'
       : '<p class="muted" style="font-size:.84rem">Brak wpisów w tym miesiącu.</p>';
@@ -334,7 +366,8 @@
     if (f.mode === 'month' && f.month) {
       list = list.filter(function (e) { return e.date.slice(0, 7) === f.month; });
     } else if (f.mode === 'week' && f.week) {
-      const s = C.dateKey(C.startOfWeek(C.parseDateKey(f.week), true));
+      const mondayFirst = S.get().profile.weekStartsMonday !== false;
+      const s = C.dateKey(C.startOfWeek(C.parseDateKey(f.week), mondayFirst));
       const e2 = C.dateKey(C.addDays(C.parseDateKey(s), 6));
       list = list.filter(function (e) { return e.date >= s && e.date <= e2; });
     } else if (f.mode === 'range') {
@@ -366,9 +399,10 @@
       '</div>';
   }
 
-  function entryRow(e) {
+  function entryRow(e, selectMode, checked) {
     const amt = S.amountOf(e);
-    return '<div class="entry">' +
+    return '<div class="entry' + (selectMode ? ' selectable' : '') + (checked ? ' selected' : '') + '">' +
+      (selectMode ? '<input type="checkbox" class="entry-chk" data-action="entries:toggle-select" data-id="' + e.id + '"' + (checked ? ' checked' : '') + ' aria-label="Zaznacz wpis" />' : '') +
       '<div class="time nowrap"><b>' + esc(e.start) + '</b> — ' + esc(e.end) + '</div>' +
       '<div style="min-width:0">' +
       '<div class="note">' + projectDot(e.projectId) + '<span class="truncate">' + esc(e.note || projectName(e.projectId)) + '</span></div>' +
@@ -390,6 +424,8 @@
     const list = entriesFiltered();
     const totalM = C.totalMin(list);
     const totalA = C.sumAmount(list, S.rateOf, S.get().settings);
+    const selMap = f.selected || {};
+    const selCount = list.filter(function (e) { return !!selMap[e.id]; }).length;
 
     let controls = '<div class="card">' +
       '<div class="row wrap between">' +
@@ -408,12 +444,27 @@
 
     controls += '<select class="select" style="max-width:220px" data-filter="entries.projectId">' +
       '<option value="">Wszystkie projekty</option>' +
-      S.get().projects.map(function (p) { return '<option value="' + p.id + '"' + (f.projectId === p.id ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') +
+      S.get().projects.map(function (p) { return '<option value="' + esc(p.id) + '"' + (f.projectId === p.id ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') +
       '</select>' +
       '<input class="input" id="entries-search" style="flex:1;min-width:160px" data-filter="entries.query" data-live="1" value="' + esc(f.query) + '" placeholder="Szukaj w notatkach..." />' +
+      '<button class="btn btn-sm' + (f.selectMode ? ' btn-primary' : '') + '" data-action="entries:select-mode">' + icon('check-square') + ' Zaznacz</button>' +
       '<button class="btn btn-sm" data-action="entries:csv">' + icon('file-spreadsheet') + ' CSV</button>' +
       '<button class="btn btn-primary" data-page="add">' + icon('plus') + ' Nowy</button>' +
       '</div></div>';
+
+    if (f.selectMode && list.length) {
+      controls += '<div class="bulk-bar">' +
+        '<div class="row wrap" style="gap:8px">' +
+        '<b>Zaznaczono: ' + selCount + '</b>' +
+        '<button class="btn btn-ghost btn-sm" data-action="entries:select-all">Wszystkie (' + list.length + ')</button>' +
+        (selCount ? '<button class="btn btn-ghost btn-sm" data-action="entries:select-none">Odznacz</button>' : '') +
+        '</div>' +
+        '<div class="row wrap" style="gap:8px">' +
+        '<button class="btn btn-sm" data-action="entries:bulk-project"' + (selCount ? '' : ' disabled') + '>' + icon('folder') + ' Zmień projekt</button>' +
+        '<button class="btn btn-sm" data-action="entries:bulk-csv"' + (selCount ? '' : ' disabled') + '>' + icon('download') + ' CSV</button>' +
+        '<button class="btn btn-sm btn-danger" data-action="entries:bulk-delete"' + (selCount ? '' : ' disabled') + '>' + icon('trash-2') + ' Usuń</button>' +
+        '</div></div>';
+    }
 
     let body;
     if (!list.length) {
@@ -431,7 +482,7 @@
           '<span class="d">' + esc(C.dayName(C.parseDateKey(d))) + '</span>' +
           '<span class="w">' + esc(C.fullDate(C.parseDateKey(d))) + ' · tydz. ' + C.weekNumber(C.parseDateKey(d)) + '</span>' +
           '<span class="tot"><span>' + C.fmtHM(dm) + '</span><span>' + money(da) + '</span></span>' +
-          '</div>' + dayEntries.map(entryRow).join('');
+          '</div>' + dayEntries.map(function (e) { return entryRow(e, f.selectMode, !!selMap[e.id]); }).join('');
       }).join('') + '</div>';
     }
 
@@ -455,7 +506,10 @@
 
   function calendar() {
     const st = S.get();
-    const monthKey = SK.viewState.calendar.month || START_OF_TODAY.slice(0, 7);
+    const todayKey = todayStr();
+    const calState = SK.viewState.calendar;
+    const monthKey = calState.month || todayKey.slice(0, 7);
+    const pidFilter = calState.projectId || '';
     const d0 = C.parseDateKey(monthKey + '-01');
     const y = d0.getFullYear(), m = d0.getMonth();
     const mondayFirst = st.profile.weekStartsMonday !== false;
@@ -464,12 +518,13 @@
     const pad = mondayFirst ? (firstDow + 6) % 7 : firstDow;
     const cells = Math.ceil((pad + daysInMonth) / 7) * 7;
 
+    const filteredEntries = pidFilter ? st.entries.filter(function (e) { return (e.projectId || '') === pidFilter; }) : st.entries;
     const byDate = {};
-    st.entries.forEach(function (e) { (byDate[e.date] = byDate[e.date] || []).push(e); });
+    filteredEntries.forEach(function (e) { (byDate[e.date] = byDate[e.date] || []).push(e); });
 
     const monthKeyFrom = C.dateKey(new Date(y, m, 1));
     const monthKeyTo = C.dateKey(new Date(y, m + 1, 0));
-    const monthEntries = st.entries.filter(function (e) { return e.date >= monthKeyFrom && e.date <= monthKeyTo; });
+    const monthEntries = filteredEntries.filter(function (e) { return e.date >= monthKeyFrom && e.date <= monthKeyTo; });
     const monthMin = C.totalMin(monthEntries);
     const monthAmt = C.sumAmount(monthEntries, S.rateOf, st.settings);
     const workDays = new Set(monthEntries.map(function (e) { return e.date; })).size;
@@ -484,7 +539,11 @@
       '<button class="btn btn-sm" data-action="cal:today">' + icon('calendar-check') + ' Dziś</button>' +
       '</div>' +
       '<div class="row wrap">' +
-      '<input class="input" style="width:190px;max-width:190px;flex:0 0 190px" type="month" data-filter="calendar.month" value="' + esc(monthKey) + '" />' +
+      '<select class="select" style="width:170px;max-width:170px" data-filter="calendar.projectId">' +
+      '<option value="">Wszystkie projekty</option>' +
+      st.projects.map(function (p) { return '<option value="' + esc(p.id) + '"' + (pidFilter === p.id ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') +
+      '</select>' +
+      '<input class="input" style="width:170px;max-width:170px;flex:0 0 170px" type="month" data-filter="calendar.month" value="' + esc(monthKey) + '" />' +
       '<button class="btn btn-primary btn-sm" data-page="add">' + icon('plus') + ' Nowy wpis</button>' +
       '</div></div></div>';
 
@@ -501,10 +560,9 @@
       const min = C.totalMin(list);
       const amt = C.sumAmount(list, S.rateOf, st.settings);
       const lvl = calLevel(min);
-      const isToday = key === START_OF_TODAY;
+      const isToday = key === todayKey;
       const dots = list.slice(0, 3).map(function (e) {
-        const p = e.projectId ? S.projectById(e.projectId) : null;
-        return '<i style="background:' + (p ? p.color : '#64748b') + '"></i>';
+        return '<i style="background:' + projectColor(e.projectId, '#64748b') + '"></i>';
       }).join('');
       grid += '<button type="button" class="cal-cell l' + lvl + (isToday ? ' today' : '') + (list.length ? '' : ' no-work') +
         '" data-action="cal:day" data-date="' + key + '" aria-label="' + esc(C.fullDate(date) + ', ' + C.fmtMinLong(min)) + '">' +
@@ -553,6 +611,13 @@
         }).join('')
       : '<span class="hint">brak — zapisz bieżący wpis jako szablon</span>';
 
+    const weekdayChecks = [
+      { v: 1, l: 'Pn', chk: true }, { v: 2, l: 'Wt', chk: true }, { v: 3, l: 'Śr', chk: true },
+      { v: 4, l: 'Cz', chk: true }, { v: 5, l: 'Pt', chk: true }, { v: 6, l: 'So', chk: false }, { v: 0, l: 'Nd', chk: false },
+    ].map(function (d) {
+      return '<label class="batch-day"><input type="checkbox" name="weekday_' + d.v + '" value="' + d.v + '"' + (d.chk ? ' checked' : '') + ' /> ' + d.l + '</label>';
+    }).join('');
+
     return '<div class="grid g-2">' +
       card('Nowy wpis', 'plus-circle', '<form data-form="add">' +
         entryFields(presetDate ? { date: presetDate } : {}) +
@@ -560,6 +625,12 @@
           return '<button type="button" class="btn btn-sm" data-action="add:preset" data-from="' + p.from + '" data-to="' + p.to + '">' + esc(p.label) + '</button>';
         }).join('') + '</div>' +
         '<div class="row wrap mt-sm" style="align-items:center;gap:6px"><span class="dim" style="font-size:.72rem">Szablony:</span>' + tplChips + '</div>' +
+        '<details class="instr mt-sm" id="batch-box"><summary>' + icon('calendar-range') + ' Powiel na wiele dni (zakres dat)</summary>' +
+        '<div class="stack mt-sm">' +
+        '<div class="field"><label>Data do (zostaw puste = tylko jeden dzień)</label><input class="input" type="date" name="dateTo" /></div>' +
+        '<div class="field"><label>Dni tygodnia</label><div class="batch-days">' + weekdayChecks + '</div></div>' +
+        '<div class="hint">Utworzy osobny wpis dla każdego pasującego dnia z zakresu.</div>' +
+        '</div></details>' +
         '<div class="card mt" style="background:var(--panel-2);box-shadow:none" id="add-preview"></div>' +
         '<div class="row wrap mt" style="justify-content:space-between;gap:8px">' +
         '<button type="button" class="btn btn-ghost btn-sm" data-action="add:save-template">' + icon('bookmark-plus') + ' Zapisz jako szablon</button>' +
@@ -572,8 +643,17 @@
         '<li>Przerwa odejmowana jest od czasu netto.</li>' +
         '<li>Stawka własna nadpisuje stawkę projektu i profilu.</li>' +
         '<li>Weekend, noc i nadgodziny mnożą stawkę (Ustawienia → Praca).</li>' +
-        '<li>Stoper zapisuje wpis automatycznie po zatrzymaniu.</li>' +
+        '<li>„Powiel na wiele dni” pozwala dodać cały tydzień zmian jednym kliknięciem.</li>' +
         '</ul>') + '</div></div>';
+  }
+
+  function selectedBatchWeekdays(form) {
+    const days = [];
+    for (let i = 0; i < 7; i++) {
+      const cb = form.elements['weekday_' + i];
+      if (cb && cb.checked) days.push(i);
+    }
+    return days;
   }
 
   function updateAddPreview() {
@@ -584,15 +664,34 @@
     const f = U.formToObject(form);
     const dur = C.durationMin({ start: f.start, end: f.end, breakMin: f.breakMin });
     const st = S.get();
-    let rate = st.profile.rate;
-    if (f.rate) rate = Number(f.rate);
-    else if (f.projectId) { const p = S.projectById(f.projectId); if (p && p.rate != null) rate = p.rate; }
-    const preview = { start: f.start, end: f.end, breakMin: f.breakMin, date: f.date || C.dateKey(new Date()), projectId: f.projectId || null };
+    const preview = {
+      start: f.start, end: f.end, breakMin: f.breakMin,
+      date: f.date || todayStr(),
+      projectId: f.projectId || null,
+      rate: f.rate === '' || f.rate == null ? null : Number(f.rate),
+    };
+    const rate = S.rateOf(preview);
     const mult = C.multiplierFor(preview, st.settings);
     const amount = C.amountFor(preview, rate, st.settings);
     const billable = C.billableMin(preview, st.settings);
     const ot = C.overtimeMin(preview, st.settings);
-    const night = f.start && f.end && f.start > f.end;
+    const sMin = C.toMin(f.start), eMin = C.toMin(f.end);
+    const night = sMin !== null && eMin !== null && sMin > eMin;
+    const overlaps = dur > 0 ? C.findOverlaps(st.entries, preview) : [];
+    const batchDates = (f.dateTo && f.date && f.dateTo >= f.date)
+      ? C.expandDateRange(f.date, f.dateTo, selectedBatchWeekdays(form))
+      : [];
+    const batchWarn = (f.dateTo && f.date && f.dateTo < f.date)
+      ? '<div class="overlap-warn">' + icon('alert-triangle') + '<span>Data „do” jest wcześniejsza niż data „od”.</span></div>'
+      : '';
+    let batchHtml = '';
+    if (batchDates.length) {
+      const totalBatchAmt = batchDates.reduce(function (acc, dk) {
+        return acc + C.amountFor(Object.assign({}, preview, { date: dk }), rate, st.settings);
+      }, 0);
+      batchHtml = '<div class="hint mt-sm">' + icon('layers') + ' Zakres: <b>' + batchDates.length + ' dni</b> · łącznie ' +
+        C.fmtHM(dur * batchDates.length) + ' · <b>' + money(totalBatchAmt) + '</b></div>';
+    }
     el.innerHTML = '<div class="row wrap between">' +
       '<div><div class="kpi-label">' + icon('hourglass') + '<span>Czas netto</span></div>' +
       '<div class="kpi-value mono">' + C.fmtHM(dur) + '</div></div>' +
@@ -604,7 +703,9 @@
       (night ? '<div class="hint mt-sm">' + icon('moon') + ' Zmiana przez północ — koniec liczony następnego dnia.</div>' : '') +
       (billable !== dur ? '<div class="hint mt-sm">' + icon('timer-reset') + ' Rozliczany czas po zaokrągleniu: ' + C.fmtHM(billable) + '.</div>' : '') +
       (ot > 0 ? '<div class="hint mt-sm">' + icon('trending-up') + ' Nadgodziny: ' + C.fmtMinLong(ot) + ' × ' + Math.max(1, Number(st.settings.otMultiplier) || 1) + '.</div>' : '') +
-      (mult > 1 ? '<div class="hint mt-sm">' + icon('sparkles') + ' Mnożnik ' + mult + '× (weekend / noc).</div>' : '');
+      (mult > 1 ? '<div class="hint mt-sm">' + icon('sparkles') + ' Mnożnik ' + mult + '× (weekend / noc).</div>' : '') +
+      batchHtml + batchWarn +
+      (overlaps.length ? '<div class="overlap-warn">' + icon('alert-triangle') + '<span>Uwaga: pokrywa się z ' + overlaps.length + ' wpisem w tym dniu (' + esc(overlaps[0].start + '–' + overlaps[0].end) + ').</span></div>' : '');
     U.refresh();
   }
 
@@ -672,6 +773,7 @@
       '</div>';
 
     // wykres główny
+    const todayKey = todayStr();
     let chart;
     if (f.scope === 'month') {
       const d = C.parseDateKey(f.month + '-01');
@@ -680,12 +782,12 @@
       for (let i = 1; i <= last; i++) {
         const k = C.dateKey(new Date(d.getFullYear(), d.getMonth(), i));
         const m = C.totalMin(list.filter(function (e) { return e.date === k; }));
-        items.push({ label: (i === 1 || i % 5 === 0) ? String(i) : '', value: m, sub: m ? C.fmtHours(m) : '', today: k === START_OF_TODAY });
+        items.push({ label: (i === 1 || i % 5 === 0) ? String(i) : '', value: m, sub: m ? C.fmtHours(m) : '', today: k === todayKey, title: i + '.' + C.pad2(d.getMonth() + 1) + ': ' + C.fmtHM(m) });
       }
-      chart = barChart(items, { tall: true });
+      chart = barChart(items, { tall: true, dense: true });
     } else if (f.scope === 'year') {
       const arr = C.byMonthOfYear(list, Number(f.year) || new Date().getFullYear(), S.rateOf, st.settings);
-      chart = barChart(arr.map(function (b) { return { label: C.MONTHS_PL[b.month].slice(0, 3), value: b.min, sub: b.min ? C.fmtHours(b.min) : '' }; }), { tall: true });
+      chart = barChart(arr.map(function (b) { return { label: C.MONTHS_PL[b.month].slice(0, 3), value: b.min, sub: b.min ? C.fmtHours(b.min) : '', title: C.MONTHS_PL[b.month] + ': ' + C.fmtHM(b.min) }; }), { tall: true });
     } else {
       const byMonth = {};
       list.forEach(function (e) { byMonth[e.date.slice(0, 7)] = (byMonth[e.date.slice(0, 7)] || 0) + C.durationMin(e); });
@@ -697,13 +799,13 @@
       card('Dni tygodnia', 'calendar-days', barChart(weekdayItems(list, st.profile.weekStartsMonday))) +
       '</div>';
 
-    // projekty
+    // projekty & rozbicie stawek
     const pj = C.byProject(list, S.rateOf, st.settings);
     const palette = ['#84cc16', '#22d3ee', '#a78bfa', '#f59e0b', '#f43f5e', '#3b82f6', '#14b8a6'];
-    const segs = pj.map(function (p, i) { return { value: p.min, color: p.projectId ? (S.projectById(p.projectId) || {}).color || palette[i % palette.length] : '#64748b' }; });
+    const segs = pj.map(function (p, i) { return { value: p.min, color: projectColor(p.projectId, palette[i % palette.length]) }; });
     const legend = pj.length
       ? '<div class="legend" style="flex:1;min-width:200px">' + pj.map(function (p, i) {
-          const color = p.projectId ? (S.projectById(p.projectId) || {}).color || palette[i % palette.length] : '#64748b';
+          const color = projectColor(p.projectId, palette[i % palette.length]);
           return '<div class="li"><span class="dot" style="background:' + color + '"></span>' +
             '<span style="flex:1" class="truncate">' + esc(projectName(p.projectId)) + '</span>' +
             '<span class="muted">' + p.count + '×</span><b>' + C.fmtHM(p.min) + '</b><b class="accent">' + money(p.amount) + '</b></div>';
@@ -713,6 +815,28 @@
       card('Podział na projekty', 'pie-chart', '<div class="donut-wrap">' + donut(segs, C.fmtHM(totalM), 'łącznie') + legend + '</div>') +
       card('Aktywność', 'flame', activityStats(st, list, R)) +
       '</div>';
+
+    const bd = C.breakdown(list, S.rateOf, st.settings);
+    const pctOf = function (m) { return bd.totalMin > 0 ? Math.round((m / bd.totalMin) * 100) : 0; };
+    const breakdownHtml = bd.totalMin > 0
+      ? '<div class="breakdown-bar">' +
+          '<span style="width:' + pctOf(bd.regularMin) + '%;background:var(--accent)" title="Zwykłe"></span>' +
+          '<span style="width:' + pctOf(bd.weekendMin) + '%;background:var(--accent-2)" title="Weekend"></span>' +
+          '<span style="width:' + pctOf(bd.nightMin) + '%;background:#a78bfa" title="Nocne"></span>' +
+          '<span style="width:' + pctOf(bd.overtimeMin) + '%;background:var(--warn)" title="Nadgodziny"></span>' +
+        '</div>' +
+        '<div class="grid g-4">' +
+          '<div><div class="hint">Zwykłe</div><b>' + C.fmtHM(bd.regularMin) + '</b></div>' +
+          '<div><div class="hint">Weekendowe</div><b>' + C.fmtHM(bd.weekendMin) + '</b></div>' +
+          '<div><div class="hint">Nocne (z premią)</div><b>' + C.fmtHM(bd.nightMin) + '</b></div>' +
+          '<div><div class="hint">Nadgodziny</div><b>' + C.fmtHM(bd.overtimeMin) + '</b></div>' +
+        '</div>' +
+        '<div class="row between mt-sm" style="padding-top:10px;border-top:1px dashed var(--border)">' +
+          '<span class="muted">Średnia stawka efektywna (z premiami)</span>' +
+          '<b class="accent">' + money(bd.effectiveRate) + '/h</b>' +
+        '</div>'
+      : '<p class="muted" style="margin:0">Brak wpisów w wybranym okresie.</p>';
+    html += '<div class="grid mt">' + card('Rozbicie godzin i stawek', 'layers', breakdownHtml) + '</div>';
 
     html += '<div class="grid mt">' + card('Mapa aktywności (26 tygodni)', 'calendar-heat', heatmap(st.entries, 26) +
       '<div class="heat-legend mt-sm"><span>mniej</span><span class="cell" style="width:12px;height:12px"></span><span class="cell l1" style="width:12px;height:12px"></span><span class="cell l2" style="width:12px;height:12px"></span><span class="cell l3" style="width:12px;height:12px"></span><span class="cell l4" style="width:12px;height:12px"></span><span>więcej</span></div>') + '</div>';
@@ -777,6 +901,7 @@
       '</div>' +
       '<div class="form-grid">' +
       '<div class="field"><label>Miesiąc</label><input class="input" type="month" data-filter="settlements.month" value="' + esc(month) + '" /></div>' +
+      '<div class="field"><label>Dodatkowe godziny (opcjonalnie)</label><input class="input" id="sheet-extra" type="number" step="0.5" min="0" value="0" placeholder="np. 4" /></div>' +
       '</div>' +
       '<div class="row wrap">' +
       '<button class="btn btn-primary btn-sm" data-action="sheets:send" data-month="' + esc(month) + '"' + (ready ? '' : ' disabled') + '>' + icon('send') + ' Wyślij do Skoroszytu</button>' +
@@ -815,24 +940,32 @@
       any = true;
       const m = C.totalMin(items);
       const amt = C.sumAmount(items, S.rateOf, st.settings);
-      const rate = items.length ? S.rateOf(items[0]) : st.profile.rate;
-      const paid = !!(S.settlement(month, pid) || {}).paid;
+      const rates = items.map(function (e) { return S.rateOf(e); });
+      const sameRate = rates.every(function (r) { return r === rates[0]; });
+      const rateLabel = sameRate ? money(rates[0]) : ('~' + money(m > 0 ? amt / (m / 60) : rates[0]) + ' (różne)');
+      const sObj = S.settlement(month, pid) || {};
+      const paid = !!sObj.paid;
+      const snote = sObj.note || '';
       if (!paid) allPaid = false;
       grandMin += m; grandAmt += amt;
       rows.push('<tr>' +
-        '<td><span class="row" style="gap:8px">' + projectDot(pid) + esc(projectName(pid)) + '</span></td>' +
+        '<td><span class="row" style="gap:8px">' + projectDot(pid) + esc(projectName(pid)) + '</span>' +
+        (snote ? '<div class="hint" style="margin-top:2px">' + esc(snote) + '</div>' : '') + '</td>' +
         '<td class="num">' + C.fmtHM(m) + '</td>' +
-        '<td class="num">' + money(rate) + '</td>' +
+        '<td class="num">' + rateLabel + '</td>' +
         '<td class="num"><b>' + money(amt) + '</b></td>' +
-        '<td class="num"><button class="btn btn-sm ' + (paid ? 'btn-primary' : 'btn-ghost') + '" data-action="settle:toggle" data-project="' + (pid || '') + '">' +
-        icon(paid ? 'check-circle-2' : 'circle') + (paid ? 'Zapłacone' : 'Oznacz') + '</button></td>' +
+        '<td class="num"><div class="row" style="justify-content:flex-end;gap:4px">' +
+        '<button class="btn btn-icon btn-ghost btn-sm no-print" data-action="settle:note" data-project="' + (pid || '') + '" title="Notatka do rozliczenia">' + icon('message-square') + '</button>' +
+        '<button class="btn btn-sm ' + (paid ? 'btn-primary' : 'btn-ghost') + '" data-action="settle:toggle" data-project="' + (pid || '') + '">' +
+        icon(paid ? 'check-circle-2' : 'circle') + (paid ? 'Zapłacone' : 'Oznacz') + '</button></div></td>' +
         '</tr>');
     });
 
-    const head = '<div class="card"><div class="row wrap between">' +
+    const head = '<div class="card no-print"><div class="row wrap between">' +
       '<div class="row wrap"><input class="input" style="max-width:180px" type="month" data-filter="settlements.month" value="' + esc(month) + '" />' +
       '<span class="kbd">' + esc(C.monthName(d.getMonth()) + ' ' + d.getFullYear()) + '</span></div>' +
       '<div class="row wrap">' +
+      '<button class="btn btn-sm" data-action="app:print">' + icon('printer') + ' Drukuj</button>' +
       '<button class="btn btn-sm" data-action="settle:export">' + icon('download') + ' CSV</button>' +
       '<button class="btn btn-sm btn-primary" data-action="settle:all">' + icon('check-check') + ' Oznacz wszystko</button>' +
       '</div></div></div>';
@@ -874,7 +1007,7 @@
       const budgetPct = p.budget > 0 ? C.percent(amount, p.budget) : 0;
       return '<div class="card' + (p.archived ? '' : '') + '" style="' + (p.archived ? 'opacity:.55' : '') + '">' +
         '<div class="row between">' +
-        '<div class="row" style="gap:10px"><span class="dot" style="width:14px;height:14px;border-radius:5px;background:' + p.color + '"></span>' +
+        '<div class="row" style="gap:10px"><span class="dot" style="width:14px;height:14px;border-radius:5px;background:' + C.sanitizeColor(p.color) + '"></span>' +
         '<b>' + esc(p.name) + '</b>' + (p.archived ? '<span class="badge">archiwum</span>' : '') + '</div>' +
         '<div class="tools row" style="gap:2px">' +
         '<button class="btn btn-icon btn-ghost btn-sm" data-action="project:edit" data-id="' + p.id + '" title="Edytuj">' + icon('pencil') + '</button>' +
@@ -939,7 +1072,7 @@
       '<p class="hint">Aplikacja działa w przeglądarce (PWA) pod adresem <span class="kbd">https://szklu090.github.io/app/</span>. Wpisy trafiają do Kalendarza jako wydarzenie z godziną „od” i „do” — czas trwania liczy sam Kalendarz.</p>' +
       '</details>';
 
-    const notReady = !!s.autoCalendar && !s.ready;
+    const notReady = !!s.autoCalendar && !connected;
 
     return card('Google (Kalendarz i Skoroszyt)', 'cloud', '<form data-form="google" class="stack">' +
       '<div class="row between"><span class="muted">Status</span>' +
@@ -1122,8 +1255,10 @@
             '<div style="min-width:0"><b>' + esc(t.name) + '</b>' +
             '<div class="hint">' + esc(t.start) + '–' + esc(t.end) + ' · przerwa ' + t.breakMin + ' min' +
             (t.projectId ? ' · ' + esc(projectName(t.projectId)) : '') + '</div></div>' +
+            '<div class="row" style="gap:4px">' +
+            '<button class="btn btn-icon btn-ghost btn-sm" data-action="tpl:edit" data-id="' + t.id + '" title="Edytuj szablon">' + icon('pencil') + '</button>' +
             '<button class="btn btn-icon btn-ghost btn-sm" data-action="tpl:delete" data-id="' + t.id + '" title="Usuń szablon">' + icon('trash-2') + '</button>' +
-            '</div>';
+            '</div></div>';
         }).join('') + '</div>'
       : '<p class="hint" style="margin:0">Brak szablonów. W widoku „Dodaj wpis” wypełnij formularz i kliknij „Zapisz jako szablon”.</p>');
 
@@ -1141,7 +1276,7 @@
       '</div>');
 
     const about = card('O aplikacji', 'info', '<div class="stack" style="font-size:.86rem">' +
-      '<div class="row between"><span class="muted">Wersja</span><b>STOL-KOS 3.8</b></div>' +
+      '<div class="row between"><span class="muted">Wersja</span><b>STOL-KOS 3.9</b></div>' +
       '<div class="row between"><span class="muted">Magazyn</span><b id="storage-info2">serwer + kopia offline</b></div>' +
       '<div class="row between"><span class="muted">Tryb</span><b>offline-first (PWA)</b></div>' +
       '<div class="hint">Skróty: <span class="kbd">Ctrl K</span> paleta · <span class="kbd">N</span> nowy wpis · <span class="kbd">Esc</span> zamknij.</div>' +
@@ -1175,6 +1310,7 @@
     entryFields: entryFields,
     projectOptions: projectOptions,
     projectName: projectName,
+    selectedBatchWeekdays: selectedBatchWeekdays,
     updateAddPreview: updateAddPreview,
     entriesFiltered: entriesFiltered,
     weekdayItems: weekdayItems,

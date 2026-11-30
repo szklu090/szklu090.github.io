@@ -103,6 +103,32 @@
     const f = U.formToObject(form);
     const err = validateEntry(f);
     if (err) { U.toast(err, 'err'); return; }
+
+    if (f.dateTo) {
+      if (f.dateTo < f.date) { U.toast('Data „do” nie może być wcześniejsza niż data „od”.', 'err'); return; }
+      const weekdays = V.selectedBatchWeekdays ? V.selectedBatchWeekdays(form) : [1, 2, 3, 4, 5];
+      const dates = C.expandDateRange(f.date, f.dateTo, weekdays);
+      if (!dates.length) { U.toast('Brak dni pasujących do wybranych dni tygodnia.', 'err'); return; }
+      const batch = dates.map(function (dk) {
+        return { date: dk, start: f.start, end: f.end, breakMin: f.breakMin, rate: f.rate, projectId: f.projectId, note: f.note };
+      });
+      const created = S.addEntriesBatch(batch);
+      if (SK.google) created.forEach(function (e) { SK.google.autoPush(e); });
+      const totM = C.totalMin(created);
+      const totA = C.sumAmount(created, S.rateOf, S.get().settings);
+      U.toast('Dodano ' + created.length + ' wpisów (' + C.fmtMinLong(totM) + ' · ' + money(totA) + ')', 'ok', {
+        actionLabel: 'Cofnij',
+        onAction: function () {
+          S.bulkDeleteEntries(created.map(function (e) { return e.id; }));
+          if (SK.google) created.forEach(function (e) { if (e.gcalEventId) SK.google.autoRemove(e.gcalEventId); });
+          refresh();
+        },
+      });
+      form.reset();
+      go('entries');
+      return;
+    }
+
     const entry = S.addEntry(f);
     if (SK.google) SK.google.autoPush(entry);
     const dur = C.durationMin(entry);
@@ -169,6 +195,19 @@
       U.toast('Zapisano ' + C.fmtMinLong(C.durationMin(res.entry)) + ' · ' + money(S.amountOf(res.entry)), 'ok');
     }
     refresh();
+    SK.main.tick();
+  }
+  function timerPause() {
+    S.pauseTimer();
+    U.toast('Stoper wstrzymany', 'info');
+    refresh();
+    SK.main.tick();
+  }
+  function timerResume() {
+    S.resumeTimer();
+    U.toast('Stoper wznowiony', 'ok');
+    refresh();
+    SK.main.tick();
   }
 
   /* ============================================================
@@ -237,6 +276,112 @@
     Object.keys(ids).forEach(function (k) { S.setSettlement(month, k || null, true); });
     U.toast('Oznaczono jako rozliczone', 'ok');
     refresh();
+  }
+
+  function settleNote(el) {
+    const month = SK.viewState.settlements.month;
+    const pid = el.dataset.project || null;
+    const cur = (S.settlement(month, pid) || {}).note || '';
+    U.promptDialog({
+      title: 'Notatka do rozliczenia',
+      label: V.projectName(pid) + ' · ' + month,
+      value: cur,
+      placeholder: 'np. Faktura FV/11, zaliczka…',
+      confirmLabel: 'Zapisz',
+    }).then(function (val) {
+      if (val == null) return;
+      S.updateSettlement(month, pid, { note: val.trim() });
+      U.toast('Notatka zapisana', 'ok');
+      refresh();
+    });
+  }
+
+  /* ============================================================
+     Masowe akcje na wpisach i szablony
+     ============================================================ */
+  function selectedEntryIds() {
+    const sel = (SK.viewState.entries && SK.viewState.entries.selected) || {};
+    return V.entriesFiltered().filter(function (e) { return !!sel[e.id]; }).map(function (e) { return e.id; });
+  }
+
+  function openBulkProjectModal(ids) {
+    U.openModal({
+      title: 'Zmień projekt (' + ids.length + ' wpisów)',
+      body: '<form data-form="bulk-project" class="stack">' +
+        '<div class="field"><label>Docelowy projekt</label>' +
+        '<select class="select" name="projectId">' + V.projectOptions('', true) + '</select></div>' +
+        '<div class="row mt" style="justify-content:flex-end">' +
+        '<button type="button" class="btn btn-ghost" data-close>Anuluj</button>' +
+        '<button type="submit" class="btn btn-primary">' + icon('save') + ' Zastosuj</button></div></form>',
+    });
+  }
+
+  function handleBulkProject(form) {
+    const ids = selectedEntryIds();
+    const f = U.formToObject(form);
+    const n = S.bulkUpdateEntries(ids, { projectId: f.projectId || null });
+    U.closeModal();
+    SK.viewState.entries.selected = {};
+    SK.viewState.entries.selectMode = false;
+    U.toast('Zaktualizowano ' + n + ' wpisów', 'ok');
+    refresh();
+  }
+
+  function openTemplateEditor(id) {
+    const t = S.templateById(id);
+    if (!t) return;
+    const st = S.get();
+    U.openModal({
+      title: 'Edytuj szablon',
+      body: '<form data-form="tpl-edit" data-id="' + t.id + '" class="stack">' +
+        '<div class="form-grid">' +
+        '<div class="field full"><label>Nazwa szablonu</label><input class="input" name="name" value="' + esc(t.name) + '" required /></div>' +
+        '<div class="field"><label>Od</label><input class="input" type="time" name="start" value="' + esc(t.start) + '" required /></div>' +
+        '<div class="field"><label>Do</label><input class="input" type="time" name="end" value="' + esc(t.end) + '" required /></div>' +
+        '<div class="field"><label>Przerwa (min)</label><input class="input" type="number" min="0" step="5" name="breakMin" value="' + (t.breakMin || 0) + '" /></div>' +
+        '<div class="field"><label>Stawka własna (' + C.symbol(st.profile.currency) + ')</label><input class="input" type="number" min="0" step="0.5" name="rate" value="' + (t.rate == null ? '' : t.rate) + '" /></div>' +
+        '<div class="field full"><label>Projekt</label><select class="select" name="projectId">' + V.projectOptions(t.projectId, true) + '</select></div>' +
+        '<div class="field full"><label>Notatka</label><input class="input" name="note" value="' + esc(t.note || '') + '" /></div>' +
+        '</div>' +
+        '<div class="row mt" style="justify-content:flex-end">' +
+        '<button type="button" class="btn btn-ghost" data-close>Anuluj</button>' +
+        '<button type="submit" class="btn btn-primary">' + icon('save') + ' Zapisz</button></div></form>',
+    });
+  }
+
+  function handleTemplateEdit(form) {
+    const f = U.formToObject(form);
+    if (!f.name || !f.start || !f.end) { U.toast('Uzupełnij nazwę i godziny', 'err'); return; }
+    S.updateTemplate(form.dataset.id, {
+      name: f.name, start: f.start, end: f.end, breakMin: f.breakMin,
+      projectId: f.projectId || null, note: f.note || '', rate: f.rate === '' ? null : f.rate,
+    });
+    U.closeModal();
+    U.toast('Szablon zaktualizowany', 'ok');
+    refresh();
+  }
+
+  function openMobileMenu() {
+    const cur = SK.main.current;
+    const tile = function (page, ico, label) {
+      return '<button type="button" class="mobile-menu-tile' + (cur === page ? ' active' : '') + '" data-page="' + page + '">' +
+        icon(ico) + '<span>' + label + '</span></button>';
+    };
+    const logged = SK.auth && SK.auth.user && SK.auth.user();
+    U.openModal({
+      title: 'Menu',
+      body: '<div class="mobile-menu-grid">' +
+        tile('stats', 'bar-chart-3', 'Statystyki') +
+        tile('settlements', 'receipt', 'Rozliczenia') +
+        tile('projects', 'folder-kanban', 'Projekty') +
+        tile('settings', 'settings-2', 'Ustawienia') +
+        '</div>' +
+        '<div class="row wrap mt">' +
+        '<button type="button" class="btn btn-sm" style="flex:1" data-action="mobile:search">' + icon('search') + ' Szukaj</button>' +
+        '<button type="button" class="btn btn-sm" style="flex:1" data-action="theme:toggle">' + icon('moon') + ' Motyw</button>' +
+        (logged ? '<button type="button" class="btn btn-sm btn-danger" style="flex:1" data-action="auth:logout">' + icon('log-out') + ' Wyloguj</button>' : '') +
+        '</div>',
+    });
   }
 
   /* ============================================================
@@ -410,10 +555,12 @@
       let pid = null;
       if (r.projectName) {
         const k = r.projectName.toLowerCase();
-        if (byName[k]) pid = byName[k];
-        else {
-          const p = S.addProject({ name: r.projectName, color: '#84cc16' });
-          byName[k] = p.id; pid = p.id; createdProjects++;
+        if (k !== 'bez projektu' && k !== '— brak —' && k !== '-') {
+          if (byName[k]) pid = byName[k];
+          else {
+            const p = S.addProject({ name: r.projectName, color: '#84cc16' });
+            byName[k] = p.id; pid = p.id; createdProjects++;
+          }
         }
       }
       S.addEntry({ date: r.date, start: r.start, end: r.end, breakMin: r.breakMin, projectId: pid, note: r.note, rate: r.rate });
@@ -482,9 +629,10 @@
   function authLogin(form) {
     if (!SK.auth) return;
     const f = U.formToObject(form);
+    const raw = U.formToRawObject(form);
     const btn = form.querySelector('button[type="submit"]');
     if (btn) btn.disabled = true;
-    SK.auth.login(f.username, f.password, !!f.remember).then(function (r) {
+    SK.auth.login(f.username, raw.password, !!f.remember).then(function (r) {
       if (btn) btn.disabled = false;
       if (!r.ok) {
         SK.auth.showError(r.error);
@@ -503,11 +651,12 @@
   function authSetup(form) {
     if (!SK.auth) return;
     const f = U.formToObject(form);
-    if (f.password !== f.password2) { SK.auth.showError('Hasła nie są takie same.'); return; }
-    authSaveSecret(f);
+    const raw = U.formToRawObject(form);
+    if (raw.password !== raw.password2) { SK.auth.showError('Hasła nie są takie same.'); return; }
+    authSaveSecret(raw);
     const btn = form.querySelector('button[type="submit"]');
     if (btn) btn.disabled = true;
-    SK.auth.setup(f.username, f.password).then(function (r) {
+    SK.auth.setup(f.username, raw.password).then(function (r) {
       if (btn) btn.disabled = false;
       if (!r.ok) { SK.auth.showError(r.error); return; }
       U.toast('Konto właściciela utworzone na serwerze', 'ok');
@@ -521,11 +670,12 @@
   function authRecover(form) {
     if (!SK.auth) return;
     const f = U.formToObject(form);
-    if (f.password !== f.password2) { SK.auth.showError('Hasła nie są takie same.'); return; }
-    authSaveSecret(f);
+    const raw = U.formToRawObject(form);
+    if (raw.password !== raw.password2) { SK.auth.showError('Hasła nie są takie same.'); return; }
+    authSaveSecret(raw);
     const btn = form.querySelector('button[type="submit"]');
     if (btn) btn.disabled = true;
-    SK.auth.recover(f.username, f.password).then(function (r) {
+    SK.auth.recover(f.username, raw.password).then(function (r) {
       if (btn) btn.disabled = false;
       if (!r.ok) { SK.auth.showError(r.error); return; }
       U.toast('Hasło zmienione — zaloguj się', 'ok');
@@ -574,8 +724,9 @@
 
   function authUserAdd(form) {
     const f = U.formToObject(form);
+    const raw = U.formToRawObject(form);
     U.toast('Zapisuję konto na serwerze…');
-    SK.auth.addUser(f.username, f.password, f.role).then(function (r) {
+    SK.auth.addUser(f.username, raw.password, f.role).then(function (r) {
       if (!r.ok) { U.toast(r.error, 'err'); return; }
       U.closeModal();
       U.toast('Dodano użytkownika ' + r.user.name, 'ok');
@@ -592,9 +743,9 @@
     });
   }
   function authUserPass(form) {
-    const f = U.formToObject(form);
-    if (f.password !== f.password2) { U.toast('Hasła nie są takie same', 'err'); return; }
-    SK.auth.setPassword(form.dataset.id, f.password).then(function (r) {
+    const raw = U.formToRawObject(form);
+    if (raw.password !== raw.password2) { U.toast('Hasła nie są takie same', 'err'); return; }
+    SK.auth.setPassword(form.dataset.id, raw.password).then(function (r) {
       if (!r.ok) { U.toast(r.error, 'err'); return; }
       U.closeModal();
       U.toast('Hasło zmienione', 'ok');
@@ -602,9 +753,9 @@
     });
   }
   function authSelfPass(form) {
-    const f = U.formToObject(form);
-    if (f.next !== f.next2) { U.toast('Nowe hasła nie są takie same', 'err'); return; }
-    SK.auth.changeOwnPassword(f.current, f.next).then(function (r) {
+    const raw = U.formToRawObject(form);
+    if (raw.next !== raw.next2) { U.toast('Nowe hasła nie są takie same', 'err'); return; }
+    SK.auth.changeOwnPassword(raw.current, raw.next).then(function (r) {
       if (!r.ok) { U.toast(r.error, 'err'); return; }
       form.reset();
       U.toast('Hasło zmienione', 'ok');
@@ -692,10 +843,12 @@
       if (pasted.secret != null) st.settings.sync.token = pasted.secret;
       st.settings.sync.auto = pasted.auto && !!(form.elements.syncAuto && form.elements.syncAuto.checked);
     } else {
+      const raw = U.formToRawObject(form);
       st.settings.sync.url = String(f.syncUrl || '').trim();
-      st.settings.sync.token = String(f.syncToken || '');
+      st.settings.sync.token = String(raw.syncToken || '');
       st.settings.sync.auto = !!(form.elements.syncAuto && form.elements.syncAuto.checked);
     }
+    if (SK.sync && SK.sync.clearBlocked) SK.sync.clearBlocked();
     S.save();
     U.toast(pasted ? 'Zastosowano link konfiguracyjny' : 'Ustawienia bazy zapisane', 'ok');
     if (pasted && SK.notify) {
@@ -747,9 +900,11 @@
     },
 
     'timer:stop': timerStop,
+    'timer:pause': timerPause,
+    'timer:resume': timerResume,
     'timer:discard': function () {
       U.confirmDialog('Odrzucić bieżący pomiar stopera?', { title: 'Odrzuć pomiar', danger: true, confirmLabel: 'Odrzuć' })
-        .then(function (ok) { if (!ok) return; S.get().timer = null; S.save(); refresh(); });
+        .then(function (ok) { if (!ok) return; S.get().timer = null; S.save(); refresh(); SK.main.tick(); });
     },
 
     'entry:edit': function (el) { openEntryEditor(el.dataset.id); },
@@ -793,6 +948,63 @@
     },
 
     'entries:csv': exportFilteredCsv,
+    'entries:select-mode': function () {
+      const f = SK.viewState.entries;
+      f.selectMode = !f.selectMode;
+      if (!f.selectMode) f.selected = {};
+      refresh();
+    },
+    'entries:toggle-select': function (el) {
+      const f = SK.viewState.entries;
+      f.selected = f.selected || {};
+      const id = el.dataset.id;
+      if (f.selected[id]) delete f.selected[id]; else f.selected[id] = true;
+      refresh();
+    },
+    'entries:select-all': function () {
+      const f = SK.viewState.entries;
+      f.selected = {};
+      V.entriesFiltered().forEach(function (e) { f.selected[e.id] = true; });
+      refresh();
+    },
+    'entries:select-none': function () {
+      SK.viewState.entries.selected = {};
+      refresh();
+    },
+    'entries:bulk-project': function () {
+      const ids = selectedEntryIds();
+      if (ids.length) openBulkProjectModal(ids);
+    },
+    'entries:bulk-csv': function () {
+      const set = new Set(selectedEntryIds());
+      const list = V.entriesFiltered().filter(function (e) { return set.has(e.id); });
+      if (!list.length) { U.toast('Nie zaznaczono wpisów', 'err'); return; }
+      U.download('stol-kos-wybrane-' + C.dateKey(new Date()) + '.csv', buildCsv(list), 'text/csv;charset=utf-8');
+      U.toast('CSV: ' + list.length + ' wpisów', 'ok');
+    },
+    'entries:bulk-delete': function () {
+      const ids = selectedEntryIds();
+      if (!ids.length) return;
+      U.confirmDialog('Usunąć ' + ids.length + ' zaznaczonych wpisów?', {
+        title: 'Usuń zaznaczone', danger: true, confirmLabel: 'Usuń (' + ids.length + ')',
+      }).then(function (ok) {
+        if (!ok) return;
+        const removed = S.bulkDeleteEntries(ids);
+        if (SK.google) removed.forEach(function (e) { if (e.gcalEventId) SK.google.autoRemove(e.gcalEventId); });
+        SK.viewState.entries.selected = {};
+        SK.viewState.entries.selectMode = false;
+        U.toast('Usunięto ' + removed.length + ' wpisów', 'ok', {
+          actionLabel: 'Cofnij',
+          onAction: function () {
+            removed.forEach(function (e) { S.restoreEntry(e); if (SK.google) SK.google.autoPush(e); });
+            refresh();
+          },
+        });
+        refresh();
+      });
+    },
+    'mobile:menu': openMobileMenu,
+    'mobile:search': function () { U.closeModal(); SK.main.openPalette(); },
     'app:print': function () {
       try { root.print(); } catch (e) { U.toast('Druk niedostępny', 'err'); }
     },
@@ -842,6 +1054,7 @@
           fillAddForm(f);
         });
     },
+    'tpl:edit': function (el) { openTemplateEditor(el.dataset.id); },
     'tpl:delete': function (el) {
       const t = S.templateById(el.dataset.id);
       if (!t) return;
@@ -869,6 +1082,7 @@
     },
 
     'settle:toggle': settleToggle,
+    'settle:note': settleNote,
     'settle:all': settleAll,
     'settle:export': exportSettleCsv,
 
@@ -941,7 +1155,7 @@
       const u = String(c.url || '').trim();
       if (!u) { U.toast('Najpierw wpisz adres Web App i zapisz', 'err'); return; }
       const q = new root.URLSearchParams();
-      q.set('v', '42');
+      q.set('v', '43');
       q.set('sync', u);
       if (c.token) q.set('secret', c.token);
       if (c.auto === false) q.set('auto', '0');
@@ -1067,6 +1281,8 @@
   const SUBMITS = {
     add: handleAdd,
     edit: handleEdit,
+    'bulk-project': handleBulkProject,
+    'tpl-edit': handleTemplateEdit,
     timer: handleTimerStart,
     project: handleProject,
     profile: saveProfile,

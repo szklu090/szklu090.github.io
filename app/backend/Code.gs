@@ -54,26 +54,33 @@ function doPost(e) {
     return json({ ok: false, error: 'Nieprawidłowy JSON' });
   }
 
-  // Konta i logowanie (sesje) — bez sekretu, ale z tokenem sesji / sekretem
-  // wymaganym tylko do utworzenia właściciela i odzyskania hasła.
-  var auth = handleAuth_(body);
-  if (auth) return json(auth);
+  var lock = LockService.getScriptLock();
+  var locked = false;
+  try {
+    locked = lock.tryLock(10000);
+    // Konta i logowanie (sesje) — bez sekretu, ale z tokenem sesji / sekretem
+    // wymaganym tylko do utworzenia właściciela i odzyskania hasła.
+    var auth = handleAuth_(body);
+    if (auth) return json(auth);
 
-  var check = verify(body.secret || '');
-  if (!check.ok) return json(check);
+    var check = verify(body.secret || '');
+    if (!check.ok) return json(check);
 
-  if (body.action === 'save') {
-    var info = saveState(body.data || {}, body.device || '');
-    var mailed = false;
-    try { mailed = notifyOwner(body.device || '', body.data || {}); } catch (err) { mailed = false; }
-    return json({ ok: true, savedAt: info.savedAt, entries: info.entries, projects: info.projects, mailed: mailed });
+    if (body.action === 'save') {
+      var info = saveState(body.data || {}, body.device || '');
+      var mailed = false;
+      try { mailed = notifyOwner(body.device || '', body.data || {}); } catch (err) { mailed = false; }
+      return json({ ok: true, savedAt: info.savedAt, entries: info.entries, projects: info.projects, mailed: mailed });
+    }
+
+    if (body.action === 'ping') {
+      return json({ ok: true, app: 'stol-kos', ts: new Date().toISOString() });
+    }
+
+    return json({ ok: false, error: 'Nieznana akcja: ' + body.action });
+  } finally {
+    if (locked) { try { lock.releaseLock(); } catch (err) { /* ignore */ } }
   }
-
-  if (body.action === 'ping') {
-    return json({ ok: true, app: 'stol-kos', ts: new Date().toISOString() });
-  }
-
-  return json({ ok: false, error: 'Nieznana akcja: ' + body.action });
 }
 
 /* ---------------- weryfikacja sekretu ---------------- */
@@ -110,8 +117,9 @@ function notifyOwner(device, data) {
     } catch (err) { email = ''; }
   }
 
-  // Zapisz urządzenie nawet bez e-maila, żeby nie próbować w kółko.
+  // Zapisz urządzenie nawet bez e-maila, żeby nie próbować w kółko (limit 50 ostatnich).
   seen.push(device);
+  if (seen.length > 50) seen = seen.slice(-50);
   props.setProperty('SEEN_DEVICES', seen.join('\n'));
 
   if (!email) return false;
@@ -327,8 +335,11 @@ function failsBlocked_(key) {
 function recordFail_(key) {
   var fails = readFails_();
   var now = Date.now();
+  // Usuń wygasłe blokady, żeby nie przekroczyć limitu 9 kB właściwości.
+  for (var k in fails) {
+    if (fails[k] && fails[k].until && Number(fails[k].until) < now) delete fails[k];
+  }
   var f = fails[key] || { n: 0, until: 0 };
-  if (f.until && Number(f.until) < now) f = { n: 0, until: 0 };
   f.n = Number(f.n || 0) + 1;
   if (f.n >= MAX_FAILS) { f.until = now + FAIL_WINDOW_MS; f.n = 0; }
   fails[key] = f;
